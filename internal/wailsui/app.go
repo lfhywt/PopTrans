@@ -88,11 +88,12 @@ type OCRResult struct {
 }
 
 type ResultView struct {
-	Source    string `json:"source"`
-	Result    string `json:"result"`
-	Error     string `json:"error"`
-	Loading   bool   `json:"loading"`
-	ElapsedMS int64  `json:"elapsed_ms,omitempty"`
+	Source             string `json:"source"`
+	Result             string `json:"result"`
+	Error              string `json:"error"`
+	Loading            bool   `json:"loading"`
+	ElapsedMS          int64  `json:"elapsed_ms,omitempty"`
+	PendingTranslation bool   `json:"pending_translation,omitempty"`
 }
 
 // LaunchOptions configures translate-ui without passing secrets on the command line.
@@ -528,6 +529,10 @@ func (a *App) SaveConfig(cfg config.Config) error {
 }
 
 func (a *App) Translate(text string) (TranslateResult, error) {
+	return a.TranslateTo(text, "")
+}
+
+func (a *App) TranslateTo(text, targetLang string) (TranslateResult, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return TranslateResult{}, nil
@@ -537,7 +542,7 @@ func (a *App) Translate(text string) (TranslateResult, error) {
 	defer cancel()
 
 	startedAt := time.Now()
-	result, err := a.backendClient().Translate(ctx, text)
+	result, err := a.backendClient().TranslateTo(ctx, text, targetLang)
 	if err != nil {
 		if a.daemonMode {
 			var opErr *net.OpError
@@ -811,11 +816,12 @@ func (a *App) ShowResult(payload uidaemon.ResultPayload) error {
 	// Result can temporarily replace settings view; keep settingsOpen sticky so
 	// host continues suspending hotkeys until settings are explicitly closed.
 	a.result = ResultView{
-		Source:    payload.Source,
-		Result:    payload.Result,
-		Error:     payload.Error,
-		Loading:   payload.Loading,
-		ElapsedMS: payload.ElapsedMS,
+		Source:             payload.Source,
+		Result:             payload.Result,
+		Error:              payload.Error,
+		Loading:            payload.Loading,
+		ElapsedMS:          payload.ElapsedMS,
+		PendingTranslation: payload.PendingTranslation,
 	}
 	a.cancelIdleExitLocked()
 	a.mu.Unlock()

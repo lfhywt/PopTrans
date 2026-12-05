@@ -33,6 +33,7 @@ export namespace config {
 	    ocr_hotkey_display: string;
 	    logging_enabled: boolean;
 	    server_port: number;
+	    target_language: string;
 	    theme: string;
 	    acceleration_device: string;
 	    cpu_threads: number;
@@ -55,6 +56,7 @@ export namespace config {
 	        this.ocr_hotkey_display = source["ocr_hotkey_display"];
 	        this.logging_enabled = source["logging_enabled"];
 	        this.server_port = source["server_port"];
+	        this.target_language = source["target_language"];
 	        this.theme = source["theme"];
 	        this.acceleration_device = source["acceleration_device"];
 	        this.cpu_threads = source["cpu_threads"];
@@ -76,6 +78,7 @@ export namespace uidaemon {
 	    error: string;
 	    loading: boolean;
 	    elapsed_ms?: number;
+	    pending_translation?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ResultPayload(source);
@@ -88,6 +91,7 @@ export namespace uidaemon {
 	        this.error = source["error"];
 	        this.loading = source["loading"];
 	        this.elapsed_ms = source["elapsed_ms"];
+	        this.pending_translation = source["pending_translation"];
 	    }
 	}
 	export class Status {
@@ -135,6 +139,7 @@ export namespace wailsui {
 	    error: string;
 	    loading: boolean;
 	    elapsed_ms?: number;
+	    pending_translation?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ResultView(source);
@@ -147,6 +152,7 @@ export namespace wailsui {
 	        this.error = source["error"];
 	        this.loading = source["loading"];
 	        this.elapsed_ms = source["elapsed_ms"];
+	        this.pending_translation = source["pending_translation"];
 	    }
 	}
 	export class TranslateResult {

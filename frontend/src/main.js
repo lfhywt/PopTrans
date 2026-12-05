@@ -31,6 +31,7 @@ import {
   X,
   Zap,
 } from "lucide"
+import { detect } from "tinyld"
 import {
   HideWindow,
   OCRImage,
@@ -38,6 +39,7 @@ import {
   SetHotkeyRecording,
   State,
   Translate,
+  TranslateTo,
 } from "../wailsjs/go/wailsui/App"
 import {
   EventsOn,
@@ -87,6 +89,7 @@ const icons = {
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)")
 let healthTimer
 let resultSignature = ""
+let popupTranslation = null
 let lastResultHeight = 0
 let windowShown = false
 let unbindStateEvent = null
@@ -107,6 +110,48 @@ let startupDismissed = false
 let resultShowTimestamp = 0
 
 const MAX_OCR_IMAGE_BYTES = 10 * 1024 * 1024
+const TARGET_LANGUAGES = [
+  "zh", "zh-hant", "en", "ja", "ko", "fr", "es", "de", "pt", "ru",
+  "vi", "th", "id", "ms", "tl", "hi", "tr", "it", "ar", "pl",
+  "cs", "nl", "km", "my", "fa", "gu", "ur", "te", "mr", "he",
+  "bn", "ta", "uk", "bo", "kk", "mn", "ug", "yue",
+]
+const languageNames = new Intl.DisplayNames(["zh-CN"], { type: "language" })
+
+function sourceLanguageName(text) {
+  const language = detect(text)
+  return language ? languageNames.of(language) : ""
+}
+
+function targetLanguageOptions() {
+  return `
+    <option value="">自动</option>
+    ${TARGET_LANGUAGES.map(
+      (language) =>
+        `<option value="${language}" ${language === state.config.target_language ? "selected" : ""}>${languageNames.of(language)}</option>`,
+    ).join("")}
+  `
+}
+
+async function saveTargetLanguage(language) {
+  if ((state.config.target_language || "") === language) return
+  if (window.go?.wailsui?.App?.SaveConfig) {
+    await SaveConfig({ ...state.config, target_language: language })
+  }
+  state.config.target_language = language
+}
+
+async function translateText(text) {
+  if (!window.go?.wailsui?.App?.Translate) {
+    await new Promise((resolve) => setTimeout(resolve, 420))
+    return { result: `好的设计让工具退居幕后，专注于创造价值。（模拟译文：${text}）` }
+  }
+  const detectedLanguage = detect(text)
+  const target =
+    state.config.target_language ||
+    (detectedLanguage && (detectedLanguage === "zh" ? "en" : "zh"))
+  return target ? TranslateTo(text, target) : Translate(text)
+}
 
 function emptyManualTranslateState() {
   return {
@@ -137,6 +182,7 @@ let state = {
     logging_enabled: false,
     server_port: 8989,
     theme: "system",
+    target_language: "",
     acceleration_device: "auto",
     cpu_threads: 0,
     ui_idle_minutes: 5,
@@ -344,9 +390,20 @@ function showWindowAfterRender() {
 }
 
 function renderResult() {
-  const result = state.result || {}
+  const request = state.result || {}
+  const signature = JSON.stringify(request)
+  if (signature !== resultSignature) {
+    resultSignature = signature
+    popupTranslation = null
+  }
+  if (request.pending_translation && !popupTranslation) {
+    translatePopupResult(request)
+  }
+
+  const result = popupTranslation || request
   const isLoading = Boolean(result.loading)
   const hasSource = Boolean((result.source || "").trim())
+  const sourceLanguage = hasSource ? sourceLanguageName(result.source) : ""
   const isRecognizing = isLoading && !hasSource
   const hasError = !isLoading && Boolean(result.error)
   const copyText = hasError ? result.error : result.result
@@ -354,7 +411,6 @@ function renderResult() {
     !isLoading && !hasError && Number(result.elapsed_ms) > 0
       ? formatDuration(Number(result.elapsed_ms))
       : ""
-  resultSignature = JSON.stringify(result)
 
   if (!document.querySelector(".result-shell")) {
     app.innerHTML = `
@@ -365,6 +421,7 @@ function renderResult() {
           <h1 id="resultTitle">选中翻译</h1>
         </div>
         <div class="result-header-actions">
+          <div class="result-language-picker" id="resultLanguage"></div>
           <span id="resultElapsed" class="elapsed-badge hidden" aria-live="polite"></span>
           <span id="copyStatus" class="result-copy-status" aria-live="polite"></span>
           <button class="icon-button result-copy-button" id="copyBtn" type="button" title="复制译文" aria-label="复制译文">
@@ -379,6 +436,10 @@ function renderResult() {
     </main>
   `
     document.querySelector("#closeBtn").addEventListener("click", closeWindow)
+    document.querySelector("#resultLanguage").addEventListener("click", (event) => {
+      const choice = event.target.closest("[data-target-language]")
+      if (choice) translatePopupResult(state.result, choice.dataset.targetLanguage)
+    })
     document.querySelector("#copyBtn").addEventListener("click", () => {
       const textToCopy =
         document.querySelector("#copyBtn")?.dataset?.copyText || ""
@@ -393,6 +454,13 @@ function renderResult() {
   const copyBtn = document.querySelector("#copyBtn")
   const resultElapsed = document.querySelector("#resultElapsed")
   if (!shell || !title || !content || !copyBtn) return
+
+  const languagePicker = document.querySelector("#resultLanguage")
+  if (languagePicker) {
+    languagePicker.innerHTML = request.pending_translation
+      ? renderResultLanguagePicker(isLoading)
+      : ""
+  }
 
   if (resultElapsed) {
     resultElapsed.textContent = elapsedLabel ? `耗时 ${elapsedLabel}` : ""
@@ -449,21 +517,68 @@ function renderResult() {
         `
         }
       </section>
-      ${
-        hasSource
-          ? `
-        <div class="section-rule"></div>
-        <section class="text-section">
-          <span class="section-label">原文</span>
-          <div class="result-text source-text">${escapeHtml(result.source || "")}</div>
-        </section>
-      `
-          : ""
-      }
     `
   }
 
+  if (hasSource && (!hasError || request.pending_translation)) {
+    content.insertAdjacentHTML("beforeend", `
+      <div class="section-rule"></div>
+      <section class="text-section">
+        <span class="section-label">原文</span>
+        ${sourceLanguage ? `<span class="card-subtitle">${sourceLanguage}</span>` : ""}
+        <div class="result-text source-text">${escapeHtml(result.source || "")}</div>
+      </section>
+    `)
+  }
+
   requestAnimationFrame(fitResultWindow)
+}
+
+function renderResultLanguagePicker(isLoading) {
+  const selected = state.config.target_language || ""
+  const label = selected ? languageNames.of(selected) : "自动"
+  if (isLoading) {
+    return `<button class="card-action-btn" type="button" disabled>目标语言：${label}</button>`
+  }
+  return `
+    <details>
+      <summary class="card-action-btn">目标语言：${label}</summary>
+      <div class="result-language-options">
+        ${["", ...TARGET_LANGUAGES].map(
+          (language) =>
+            `<button class="card-action-btn" type="button" data-target-language="${language}" aria-pressed="${language === selected}">${language ? languageNames.of(language) : "自动"}</button>`,
+        ).join("")}
+      </div>
+    </details>
+  `
+}
+
+async function translatePopupResult(request, language) {
+  const pending = { ...request, loading: true, result: "", error: "" }
+  popupTranslation = pending
+  const startedAt = performance.now()
+  try {
+    if (language !== undefined) {
+      renderResult()
+      await saveTargetLanguage(language)
+    }
+    if (state.mode !== "result" || popupTranslation !== pending) return
+    const translated = await translateText(request.source)
+    if (state.mode !== "result" || popupTranslation !== pending) return
+    const result = (translated?.result || "").trim()
+    const elapsedMs = Number(translated?.elapsed_ms) || Math.round(performance.now() - startedAt)
+    popupTranslation = {
+      ...pending,
+      loading: false,
+      result,
+      error: result ? "" : "OCR 翻译结果为空",
+      elapsed_ms: (Number(request.elapsed_ms) || 0) + elapsedMs,
+    }
+  } catch (error) {
+    if (state.mode !== "result" || popupTranslation !== pending) return
+    popupTranslation = { ...pending, loading: false, error: readableError(error) }
+  }
+  renderResult()
 }
 
 function isFailureStatusText(text) {
@@ -692,7 +807,7 @@ function renderTranslateViewHTML() {
         <div class="card-toolbar">
           <div class="card-title" id="sourceHeading">
             <i data-lucide="sparkles"></i>
-            <span>原文 <span class="card-subtitle">(支持中英文本及图片 OCR)</span></span>
+            <span>原文 <span class="card-subtitle" id="sourceLanguage" aria-live="polite">${sourceLanguageName(source) || "自动检测"}</span></span>
           </div>
           <div class="card-actions">
             <button
@@ -753,7 +868,7 @@ function renderTranslateViewHTML() {
 
       <div class="workbench-divider">
         <div class="divider-line"></div>
-        <div class="divider-badge" title="双向互译">
+        <div class="divider-badge" title="翻译方向">
           <i data-lucide="arrow-right-left"></i>
         </div>
         <div class="divider-line"></div>
@@ -764,6 +879,9 @@ function renderTranslateViewHTML() {
           <div class="card-title accent-title" id="targetHeading">
             <i data-lucide="languages"></i>
             <span>译文</span>
+            <select class="card-action-btn language-select" id="targetLanguage" aria-label="目标语言" ${isBusy ? "disabled" : ""}>
+              ${targetLanguageOptions()}
+            </select>
           </div>
           <div class="card-actions">
             <span id="manualElapsed" class="elapsed-badge ${elapsedText ? "" : "hidden"}" aria-live="polite">
@@ -858,6 +976,7 @@ function bindTranslateViewEvents() {
   const imageFileInput = document.querySelector("#imageFileInput")
   const translateBtn = document.querySelector("#doTranslateBtn")
   const copyBtn = document.querySelector("#manualCopyBtn")
+  const targetSelect = document.querySelector("#targetLanguage")
 
   const syncInputUI = () => {
     const value = textarea?.value || ""
@@ -866,6 +985,7 @@ function bindTranslateViewEvents() {
     const isBusy =
       state.manualTranslate.isLoading || state.manualTranslate.ocrLoading
     if (charCount) charCount.textContent = `${value.length} 字符`
+    updateSourceLanguage(value)
     if (clearBtn) clearBtn.disabled = !hasText || isBusy
     if (translateBtn) translateBtn.disabled = !hasText || isBusy
     if (importImageBtn) importImageBtn.disabled = isBusy
@@ -951,6 +1071,18 @@ function bindTranslateViewEvents() {
   })
 
   translateBtn?.addEventListener("click", () => handleManualTranslate())
+  targetSelect?.addEventListener("change", async () => {
+    targetSelect.disabled = true
+    try {
+      await saveTargetLanguage(targetSelect.value)
+      if (state.manualTranslate.translatedText) await handleManualTranslate()
+    } catch (error) {
+      state.manualTranslate.error = readableError(error)
+      updateManualResultBox()
+    } finally {
+      syncManualControlStates()
+    }
+  })
 
   clearBtn?.addEventListener("click", () => {
     if (textarea) {
@@ -1004,12 +1136,18 @@ function formatDuration(ms) {
   return `${(ms / 1000).toFixed(2)} s`
 }
 
+function updateSourceLanguage(text) {
+  const label = document.querySelector("#sourceLanguage")
+  if (label) label.textContent = sourceLanguageName(text) || "自动检测"
+}
+
 function syncManualControlStates() {
   const textarea = document.querySelector("#sourceInput")
   const charCount = document.querySelector("#charCount")
   const clearBtn = document.querySelector("#clearBtn")
   const importImageBtn = document.querySelector("#importImageBtn")
   const translateBtn = document.querySelector("#doTranslateBtn")
+  const targetSelect = document.querySelector("#targetLanguage")
   const text = state.manualTranslate.sourceText || ""
   const hasText = Boolean(text.trim())
   const isBusy =
@@ -1019,8 +1157,13 @@ function syncManualControlStates() {
     textarea.value = text
   }
   if (charCount) charCount.textContent = `${text.length} 字符`
+  updateSourceLanguage(text)
   if (clearBtn) clearBtn.disabled = !hasText || isBusy
   if (importImageBtn) importImageBtn.disabled = isBusy
+  if (targetSelect) {
+    targetSelect.value = state.config.target_language || ""
+    targetSelect.disabled = isBusy
+  }
   if (translateBtn) {
     translateBtn.disabled = !hasText || isBusy
     translateBtn.innerHTML = state.manualTranslate.isLoading
@@ -1114,19 +1257,9 @@ async function handleManualTranslate({ ocrElapsedMs = null } = {}) {
 
   const startedAt = performance.now()
   try {
-    let resultText = ""
-    let elapsedMs = 0
-    if (window.go?.wailsui?.App?.Translate) {
-      const res = await Translate(text)
-      resultText = (res?.result || "").trim()
-      elapsedMs = Number(res?.elapsed_ms) || Math.round(performance.now() - startedAt)
-    } else {
-      // Mock for Vite local preview
-      await new Promise((resolve) => setTimeout(resolve, 420))
-      resultText = `好的设计让工具退居幕后，专注于创造价值。（模拟译文：${text}）`
-      elapsedMs = Math.round(performance.now() - startedAt)
-    }
-    state.manualTranslate.translatedText = resultText.trim()
+    const translated = await translateText(text)
+    const elapsedMs = Number(translated?.elapsed_ms) || Math.round(performance.now() - startedAt)
+    state.manualTranslate.translatedText = (translated?.result || "").trim()
     const trLabel = formatDuration(elapsedMs)
     const ocrLabel =
       Number.isFinite(ocrElapsedMs) && ocrElapsedMs > 0
@@ -1190,6 +1323,24 @@ function renderSettingsViewHTML() {
           ${themeOption("light", "sun", "浅色")}
           ${themeOption("dark", "moon", "深色")}
           ${themeOption("system", "monitor", "跟随系统")}
+        </div>
+      </section>
+
+      <div class="section-rule"></div>
+
+      <section class="settings-section" aria-labelledby="translationHeading">
+        <div class="section-heading">
+          <div class="section-icon"><i data-lucide="languages"></i></div>
+          <div>
+            <h2 id="translationHeading">翻译</h2>
+          </div>
+        </div>
+        <div class="port-field">
+          <label class="field-label" for="settingsTargetLanguage">目标语言</label>
+          <select class="text-input language-select" id="settingsTargetLanguage">
+            ${targetLanguageOptions()}
+          </select>
+          <p class="field-help">适用于翻译工作台和截图 OCR</p>
         </div>
       </section>
 
@@ -1430,6 +1581,20 @@ function renderSettingsFooterHTML() {
 }
 
 function bindSettingsViewEvents() {
+  const targetSelect = document.querySelector("#settingsTargetLanguage")
+  targetSelect?.addEventListener("change", async () => {
+    const status = document.querySelector("#saveStatus")
+    targetSelect.disabled = true
+    try {
+      await saveTargetLanguage(targetSelect.value)
+      if (status) showStatus(status, "目标语言已保存", "success")
+    } catch (error) {
+      targetSelect.value = state.config.target_language || ""
+      if (status) showStatus(status, readableError(error), "error")
+    } finally {
+      targetSelect.disabled = false
+    }
+  })
   bindHotkeyInput(document.querySelector("#hotkeyDisplay"))
   bindHotkeyInput(document.querySelector("#ocrHotkeyDisplay"))
   document
@@ -1955,6 +2120,7 @@ function closeWindow() {
   windowShown = false
   lastResultHeight = 0
   resultSignature = ""
+  popupTranslation = null
   state.manualTranslate = emptyManualTranslateState()
   if (document.querySelector(".result-shell")) {
     app.innerHTML = ""

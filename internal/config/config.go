@@ -33,6 +33,7 @@ type Config struct {
 	OcrHotkeyDisplay string `json:"ocr_hotkey_display"`
 	LoggingEnabled   bool   `json:"logging_enabled"`
 	ServerPort       int    `json:"server_port"`
+	TargetLanguage   string `json:"target_language"`
 	Theme            string `json:"theme"`
 	// AccelerationDevice: "auto" | "gpu" | "cpu"
 	AccelerationDevice string `json:"acceleration_device"`

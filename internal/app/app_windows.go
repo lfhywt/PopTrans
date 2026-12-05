@@ -41,14 +41,14 @@ const (
 	wmSettingsClosed = win.WmApp + 6
 	wmHotkeyPause    = win.WmApp + 7
 	wmHotkeyResume   = win.WmApp + 8
+	wmOCRRecognized  = win.WmApp + 9
 )
 
 var (
 	currentApp  *App
 	mainWndProc = syscall.NewCallback(mainWindowProc)
 
-	errOCREmptyResult    = errors.New("OCR 未识别到文本")
-	errOCRTranslateEmpty = errors.New("OCR 翻译结果为空")
+	errOCREmptyResult = errors.New("OCR 未识别到文本")
 )
 
 type App struct {
@@ -396,7 +396,7 @@ func (a *App) handleTranslate() {
 		elapsedMS := time.Since(startedAt).Milliseconds()
 		log.Printf("app translate success: elapsed_ms=%d result_chars=%d preview=%q", elapsedMS, len(result), previewText(result, 120))
 		a.setStatus("就绪")
-		a.pushResult(text, result, elapsedMS)
+		a.pushResult(wmTranslateDone, text, result, elapsedMS)
 	}()
 }
 
@@ -476,7 +476,6 @@ func (a *App) handleOCRSelection(rect win.Rect) {
 
 		startedAt := time.Now()
 		var text string
-		var translation string
 		err = a.withBackend(ctx, func(status string) {
 			if status == "" {
 				status = "等待模型加载中..."
@@ -493,20 +492,6 @@ func (a *App) handleOCRSelection(rect win.Rect) {
 			if text == "" {
 				return errOCREmptyResult
 			}
-
-			// Update the existing popup as soon as OCR finishes, then keep the
-			// translation section in its loading state while translation runs.
-			a.pushLoading(text)
-			a.setStatus("正在翻译 OCR 文本...")
-
-			translation, ocrErr = a.client.Translate(reqCtx, text)
-			if ocrErr != nil {
-				return ocrErr
-			}
-			translation = strings.TrimSpace(translation)
-			if translation == "" {
-				return errOCRTranslateEmpty
-			}
 			return nil
 		})
 		if err != nil {
@@ -516,12 +501,6 @@ func (a *App) handleOCRSelection(rect win.Rect) {
 				a.pushError("", err.Error())
 				return
 			}
-			if errors.Is(err, errOCRTranslateEmpty) {
-				log.Printf("app ocr translate returned empty result")
-				a.setStatus("OCR 翻译失败")
-				a.pushError(text, err.Error())
-				return
-			}
 			log.Printf("app ocr request failed: %v", err)
 			a.setStatus("OCR 失败")
 			a.pushError("", err.Error())
@@ -529,9 +508,9 @@ func (a *App) handleOCRSelection(rect win.Rect) {
 		}
 
 		elapsedMS := time.Since(startedAt).Milliseconds()
-		log.Printf("app ocr translate success: elapsed_ms=%d source_chars=%d result_chars=%d source_preview=%q result_preview=%q", elapsedMS, len(text), len(translation), previewText(text, 80), previewText(translation, 80))
+		log.Printf("app ocr success: elapsed_ms=%d source_chars=%d preview=%q", elapsedMS, len(text), previewText(text, 80))
 		a.setStatus("就绪")
-		a.pushResult(text, translation, elapsedMS)
+		a.pushResult(wmOCRRecognized, text, "", elapsedMS)
 	}()
 }
 
@@ -541,7 +520,7 @@ func (a *App) finishBusy() {
 	a.resultMu.Unlock()
 }
 
-func (a *App) pushResult(source, result string, elapsedMS int64) {
+func (a *App) pushResult(message uint32, source, result string, elapsedMS int64) {
 	a.resultMu.Lock()
 	a.source = source
 	a.result = result
@@ -549,7 +528,7 @@ func (a *App) pushResult(source, result string, elapsedMS int64) {
 	a.elapsedMS = elapsedMS
 	a.resultMu.Unlock()
 	log.Printf("app push result: elapsed_ms=%d source_chars=%d result_chars=%d", elapsedMS, len(source), len(result))
-	win.PostMessage(a.hwnd, wmTranslateDone, 0, 0)
+	win.PostMessage(a.hwnd, message, 0, 0)
 }
 
 func (a *App) pushError(source, errMsg string) {
@@ -936,14 +915,18 @@ func (a *App) stopBackendForIdleTimeout(gen uint64, timeout time.Duration) {
 	}
 }
 
-func (a *App) showTranslation() {
+func (a *App) showTranslation(pendingTranslation bool) {
 	a.resultMu.Lock()
-	source := a.source
-	result := a.result
-	elapsedMS := a.elapsedMS
+	payload := uidaemon.ResultPayload{
+		Source:             a.source,
+		Result:             a.result,
+		Loading:            pendingTranslation,
+		ElapsedMS:          a.elapsedMS,
+		PendingTranslation: pendingTranslation,
+	}
 	a.resultMu.Unlock()
 
-	if err := a.showWailsResult(source, result, "", false, elapsedMS); err != nil {
+	if err := a.showWailsResult(payload); err != nil {
 		log.Printf("show translation wails popup failed: %v", err)
 		a.setStatus("翻译窗口启动失败")
 		return
@@ -957,7 +940,7 @@ func (a *App) showError() {
 	errMsg := a.lastErr
 	a.resultMu.Unlock()
 
-	if err := a.showWailsResult(source, "", errMsg, false, 0); err != nil {
+	if err := a.showWailsResult(uidaemon.ResultPayload{Source: source, Error: errMsg}); err != nil {
 		log.Printf("show error wails popup failed: %v", err)
 		a.setStatus("错误窗口启动失败")
 		return
@@ -970,7 +953,7 @@ func (a *App) showLoading() {
 	source := a.source
 	a.resultMu.Unlock()
 
-	if err := a.showWailsResult(source, "", "", true, 0); err != nil {
+	if err := a.showWailsResult(uidaemon.ResultPayload{Source: source, Loading: true}); err != nil {
 		log.Printf("show loading wails popup failed: %v", err)
 		a.setStatus("加载窗口启动失败")
 		return
@@ -978,16 +961,10 @@ func (a *App) showLoading() {
 	log.Printf("show loading wails popup success")
 }
 
-func (a *App) showWailsResult(source, result, errMsg string, loading bool, elapsedMS int64) error {
+func (a *App) showWailsResult(payload uidaemon.ResultPayload) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return a.ui.ShowResult(ctx, uidaemon.ResultPayload{
-		Source:    source,
-		Result:    result,
-		Error:     errMsg,
-		Loading:   loading,
-		ElapsedMS: elapsedMS,
-	})
+	return a.ui.ShowResult(ctx, payload)
 }
 
 func (a *App) handleUIDaemonEvent(event int) {
@@ -1076,9 +1053,9 @@ func mainWindowProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			currentApp.handleOCRGo()
 			return 0
 		}
-	case wmTranslateDone:
-		log.Printf("main window proc: translate done")
-		currentApp.showTranslation()
+	case wmTranslateDone, wmOCRRecognized:
+		log.Printf("main window proc: result ready")
+		currentApp.showTranslation(msg == wmOCRRecognized)
 		return 0
 	case wmTranslateError:
 		log.Printf("main window proc: translate error")

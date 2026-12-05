@@ -29,8 +29,9 @@ type Health struct {
 }
 
 type chatRequest struct {
-	Messages []chatMessage `json:"messages"`
-	Stream   bool          `json:"stream"`
+	Messages   []chatMessage `json:"messages"`
+	Stream     bool          `json:"stream"`
+	TargetLang string        `json:"target_lang,omitempty"`
 }
 
 type chatMessage struct {
@@ -109,6 +110,10 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 }
 
 func (c *Client) Translate(ctx context.Context, text string) (string, error) {
+	return c.TranslateTo(ctx, text, "")
+}
+
+func (c *Client) TranslateTo(ctx context.Context, text, targetLang string) (string, error) {
 	startedAt := time.Now()
 	log.Printf("backend translate request start: chars=%d preview=%q", len(text), previewText(text, 120))
 	payload := chatRequest{
@@ -116,7 +121,8 @@ func (c *Client) Translate(ctx context.Context, text string) (string, error) {
 			Role:    "user",
 			Content: text,
 		}},
-		Stream: false,
+		Stream:     false,
+		TargetLang: targetLang,
 	}
 
 	body, err := json.Marshal(payload)

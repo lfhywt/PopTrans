@@ -57,3 +57,7 @@ export function Status() {
 export function Translate(arg1) {
   return window['go']['wailsui']['App']['Translate'](arg1);
 }
+
+export function TranslateTo(arg1, arg2) {
+  return window['go']['wailsui']['App']['TranslateTo'](arg1, arg2);
+}

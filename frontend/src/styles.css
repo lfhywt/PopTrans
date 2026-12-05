@@ -733,6 +733,15 @@ p {
   transition: all 120ms ease;
 }
 
+.language-select {
+  font-family: inherit;
+}
+
+.language-select option {
+  color: var(--text);
+  background: var(--surface);
+}
+
 .card-action-btn svg {
   width: 11px;
   height: 11px;
@@ -1447,6 +1456,7 @@ p {
 }
 
 .result-shell .result-header {
+  z-index: 2;
   min-height: 32px;
   padding: 0 7px 0 10px;
   border-bottom-color: rgba(166, 148, 255, 0.14);
@@ -1520,6 +1530,39 @@ p {
   align-items: center;
   gap: 3px;
   margin-left: auto;
+}
+
+.result-language-picker {
+  position: relative;
+  --wails-draggable: no-drag;
+}
+
+.result-language-picker:empty {
+  display: none;
+}
+
+.result-language-picker summary {
+  display: list-item;
+  line-height: 20px;
+}
+
+.result-language-options {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  display: grid;
+  gap: 3px;
+  min-width: 108px;
+  max-height: 120px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.result-language-options .card-action-btn[aria-pressed="true"] {
+  border-color: var(--accent);
 }
 
 .result-shell .close-button,

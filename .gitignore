@@ -79,3 +79,8 @@ translate-ui-endpoint.json
 
 # Archives
 *.zip
+
+# Local build tools and release output
+/.venv/
+/.build-tools/
+/output/

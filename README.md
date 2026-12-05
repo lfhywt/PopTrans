@@ -171,6 +171,33 @@ go run ./cmd/translate-go
 - **Python** `3.12` + pip。用于通过 PyInstaller 打包 AI 引擎。
 - **WebView2 Runtime**：仅运行时需要（见上文运行环境），构建期不依赖。
 
+#### 首次准备本地构建工具
+
+使用 Windows 10/11 x64。下载 Windows x64 ZIP 版 [Go 1.26.x](https://go.dev/dl/) 和 [Node.js](https://nodejs.org/en/download)（22.x 至少 22.12，也可用 20.x 的 20.19 以上版本），并安装 [Python 3.12 x64](https://www.python.org/downloads/windows/)（含 pip 和 `py` 启动器）。
+
+解压到仓库根目录下，确保路径如下，不要多套一层解压目录：
+
+- `.build-tools/go/bin/go.exe`：将 Go ZIP 内的 `go` 目录放到 `.build-tools` 下。
+- `.build-tools/node/npm.cmd` 和 `.build-tools/node/node.exe`：将 Node ZIP 内的文件放到 `.build-tools/node`。
+- `.venv/Scripts/python.exe`：在此目录重新创建虚拟环境，不要复制别处的 `.venv`。
+
+在仓库根目录运行：
+
+```powershell
+py -3.12 -m venv .venv
+& .\.venv\Scripts\python.exe -m pip install --upgrade pip
+& .\.venv\Scripts\python.exe -m pip install -r backend\requirements-build.txt
+& .\.build-tools\go\bin\go.exe version
+& .\.build-tools\node\node.exe --version
+& .\.build-tools\node\npm.cmd --version
+& .\.venv\Scripts\python.exe --version
+.\Build-PopTrans.cmd
+```
+
+如果没有 `py`，就用 Python 3.12 的 `python.exe` 完整路径执行第一行。首次构建需要联网拉取 Go、Wails、npm 和 Python 依赖。若 `llama-cpp-python` 没有匹配的 wheel，pip 会尝试源码编译，需要相应的 Windows C/C++ 构建工具。构建完成后运行 `output/PopTrans.exe`。
+
+工具链、虚拟环境、缓存、模型和构建产物不提交到仓库。普通用户去 [GitHub Releases](https://github.com/lfhywt/PopTrans/releases) 下载 Windows ZIP，完整解压后运行 `PopTrans.exe`，不要只拷贝主程序。翻译模型可在首次运行时下载，或提前按「首次运行与自动下载」中的路径放好。
+
 ### 3. 构建与打包发行版
 
 #### 3.1 安装打包依赖

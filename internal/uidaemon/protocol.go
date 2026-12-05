@@ -44,11 +44,12 @@ type Status struct {
 
 // ResultPayload is pushed by the host to update the result window.
 type ResultPayload struct {
-	Source    string `json:"source"`
-	Result    string `json:"result"`
-	Error     string `json:"error"`
-	Loading   bool   `json:"loading"`
-	ElapsedMS int64  `json:"elapsed_ms,omitempty"`
+	Source             string `json:"source"`
+	Result             string `json:"result"`
+	Error              string `json:"error"`
+	Loading            bool   `json:"loading"`
+	ElapsedMS          int64  `json:"elapsed_ms,omitempty"`
+	PendingTranslation bool   `json:"pending_translation,omitempty"`
 }
 
 // ConfigSavedPayload is sent from UI to host after settings are saved.

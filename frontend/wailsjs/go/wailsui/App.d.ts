@@ -31,3 +31,5 @@ export function State():Promise<wailsui.UIState>;
 export function Status():Promise<uidaemon.Status>;
 
 export function Translate(arg1:string):Promise<wailsui.TranslateResult>;
+
+export function TranslateTo(arg1:string,arg2:string):Promise<wailsui.TranslateResult>;
