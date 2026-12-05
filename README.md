@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![Changelog](https://img.shields.io/badge/Changelog-更新日志-orange)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-blue)]()
-[![Download](https://img.shields.io/github/v/release/ifocus9/PopTrans?label=Download&color=success)](https://github.com/ifocus9/PopTrans/releases/latest)
+[![Download](https://img.shields.io/github/v/release/lfhywt/PopTrans?label=Download&color=success)](https://github.com/lfhywt/PopTrans/releases/latest)
 
 </div>
 
@@ -24,7 +24,8 @@
 - **✍️ 文本翻译工作台**：双击托盘图标或托盘菜单一键打开双卡片工作台，手动输入长文本即刻离线翻译，支持 `Ctrl+Enter` 快速翻译、实时字符统计、一键复制译文、关闭窗口自动清空重置。
 - **🚀 划词快捷翻译**：一键捕获选中文本（模拟 Ctrl+C，内置多次智能重试），并即刻在光标旁显示浮动翻译结果。
 - **📷 离线 OCR 截图翻译**：原生 Go 实现的屏幕框选与截图，内置 1.0× / 1.5× / 2.0× 多倍率自动缩放与识别质量回退重试，小字、低分辨率截图也能精准识别。
-- **🌐 智能互译**：基于文本中的中英文字符比例自动判断语种，进行中英文双向互译。
+- **🌐 自动检测原文语言**：在工作台输入文字时自动识别并显示语种；划词和 OCR 截图识别后的结果窗口也会显示原文语种，无需手动选择。
+- **🎯 自定义译文语言**：在设置中保存默认目标语言，或在工作台和结果弹窗中切换。支持输出简体中文、繁体中文、英文、日文、韩文等。
 - **⚡ 极速响应**：内置 LRU 结果缓存（256 条），重复文本翻译秒级返回。
 - **📦 内嵌引擎 · 零环境配置**：AI 引擎通过 PyInstaller 打包为独立 `ai_engine.exe`，**用户无需安装 Python 或任何依赖**，下载解压即用。
 - **🎨 现代 UI & 双主题**：基于 Wails 构建的亚克力毛玻璃界面，支持暗黑/明亮主题自适应；工作台与设置页平滑切换，设置保存实时生效不关闭窗口。
@@ -55,7 +56,7 @@
 
 ### 下载与安装
 
-[⬇️ 下载最新版本](https://github.com/ifocus9/PopTrans/releases/latest) — 解压后即可使用。
+[⬇️ 下载最新版本](https://github.com/lfhywt/PopTrans/releases/latest) — 下载 Windows x64 ZIP，完整解压后运行 `PopTrans.exe`。首次使用需要下载翻译模型，或提前离线放置。
 
 ### 首次运行与自动下载
 
