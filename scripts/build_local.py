@@ -22,6 +22,13 @@ RELEASE_FILES = (
     "models/rapidocr/ch_PP-OCRv4_det_infer.onnx",
     "models/rapidocr/ch_PP-OCRv4_rec_infer.onnx",
     "models/rapidocr/ch_ppocr_mobile_v2.0_cls_infer.onnx",
+    "models/rapidocr/vi_PP-OCRv6_rec_infer.onnx",
+    "models/rapidocr/vi_PP-OCRv6_rec_dict.txt",
+    "models/rapidocr/VI-PP-OCRv6-LICENSE.txt",
+    "models/rapidocr/korean_PP-OCRv5_rec_infer.onnx",
+    "models/rapidocr/KO-PP-OCRv5-LICENSE.txt",
+    "models/rapidocr/japan_PP-OCRv6_rec_small.onnx",
+    "models/rapidocr/JA-PP-OCRv6-LICENSE.txt",
 )
 MODEL = "models/Hy-MT3-1.8B-GGUF/Hy-MT3-1.8B-Q4_K_M.gguf"
 INTERMEDIATE_PATHS = (

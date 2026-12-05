@@ -133,6 +133,10 @@ class ConcurrencyLockTests(unittest.TestCase):
         service = OCRService()
         engine = _TrackingOCREngine()
         service._engine = engine
+        service._vi_checked = True
+        service._vi_engine = None
+        service._ko_checked = True
+        service._ko_engine = None
         img = Image.new("RGB", (64, 64), color=(255, 255, 255))
 
         results = []
@@ -153,6 +157,46 @@ class ConcurrencyLockTests(unittest.TestCase):
 class APIServerUploadTests(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(api_server.app)
+
+    def test_ocr_overlay_preserves_pixels_outside_text_region(self):
+        from base64 import b64decode
+        from io import BytesIO
+        from unittest.mock import patch
+
+        from PIL import Image, ImageDraw
+
+        image = Image.new("RGB", (64, 64), color=(246, 242, 227))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((1, 1, 4, 4), fill=(5, 10, 15))
+        draw.ellipse((42, 15, 55, 28), fill=(32, 64, 192))
+        png = BytesIO()
+        image.save(png, format="PNG")
+        files = {"file": ("shot.png", png.getvalue(), "image/png")}
+        service = OCRService()
+        service._engine = _TrackingOCREngine()
+        service._vi_checked = True
+        service._vi_engine = None
+        service._ko_checked = True
+        service._ko_engine = None
+
+        with patch.object(api_server, "ocr_engine", service):
+            plain = self.client.post("/api/v1/ocr", files=files)
+            overlay = self.client.post("/api/v1/ocr", data={"overlay": "true"}, files=files)
+
+        self.assertEqual(
+            plain.json(),
+            {"text": "hello", "lines": ["hello"], "scale": 2.0, "avg_score": 0.99},
+        )
+        self.assertEqual(overlay.status_code, 200)
+        payload = overlay.json()
+        self.assertEqual(payload["regions"], [{
+            "text": "hello",
+            "points": [[0.0, 0.0], [10 / 128, 0.0], [10 / 128, 10 / 128], [0.0, 10 / 128]],
+        }])
+        cleared = Image.open(BytesIO(b64decode(payload["image_png"])))
+        self.assertNotEqual(cleared.getpixel((2, 2)), image.getpixel((2, 2)))
+        for bounds in ((6, 0, 64, 64), (0, 6, 6, 64)):
+            self.assertEqual(cleared.crop(bounds).tobytes(), image.crop(bounds).tobytes())
 
     def test_rejects_missing_or_non_image_content_type_cleanly(self):
         resp = self.client.post(

@@ -43,7 +43,7 @@ if errorlevel 1 (
 )
 
 echo [3/4] Copying external RapidOCR models...
-%PY_CMD% -c "from pathlib import Path; import shutil, rapidocr_onnxruntime; src=Path(rapidocr_onnxruntime.__file__).resolve().parent/'models'; dst=Path(r'%ROOT%\dist-go')/'models'/'rapidocr'; dst.mkdir(parents=True, exist_ok=True); [shutil.copy2(src/name, dst/name) for name in ('ch_PP-OCRv4_det_infer.onnx','ch_PP-OCRv4_rec_infer.onnx','ch_ppocr_mobile_v2.0_cls_infer.onnx')]"
+%PY_CMD% "%ROOT%\scripts\copy_ocr_models.py"
 if errorlevel 1 (
   echo Failed to copy RapidOCR models.
   echo.

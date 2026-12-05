@@ -69,12 +69,9 @@ type App struct {
 	statusMu sync.Mutex
 	status   string
 
-	resultMu  sync.Mutex
-	source    string
-	result    string
-	lastErr   string
-	elapsedMS int64
-	busy      bool
+	resultMu sync.Mutex
+	result   uidaemon.ResultPayload
+	busy     bool
 
 	backendIdleMu      sync.Mutex
 	backendIdleUsers   int
@@ -396,7 +393,9 @@ func (a *App) handleTranslate() {
 		elapsedMS := time.Since(startedAt).Milliseconds()
 		log.Printf("app translate success: elapsed_ms=%d result_chars=%d preview=%q", elapsedMS, len(result), previewText(result, 120))
 		a.setStatus("就绪")
-		a.pushResult(wmTranslateDone, text, result, elapsedMS)
+		a.pushResult(wmTranslateDone, uidaemon.ResultPayload{
+			Source: text, Result: result, ElapsedMS: elapsedMS,
+		})
 	}()
 }
 
@@ -451,6 +450,7 @@ func (a *App) handleOCRCancel() {
 func (a *App) handleOCRSelection(rect win.Rect) {
 	a.overlay = nil
 	a.setStatus("OCR 识别中...")
+	overlay := a.cfg.ScreenshotMode == config.ScreenshotModeOverlay
 
 	go func() {
 		defer a.finishBusy()
@@ -475,7 +475,7 @@ func (a *App) handleOCRSelection(rect win.Rect) {
 		a.setStatus("正在识别 OCR 文本...")
 
 		startedAt := time.Now()
-		var text string
+		var recognized backend.OCRResult
 		err = a.withBackend(ctx, func(status string) {
 			if status == "" {
 				status = "等待模型加载中..."
@@ -483,13 +483,13 @@ func (a *App) handleOCRSelection(rect win.Rect) {
 			a.setStatus(status)
 		}, func(reqCtx context.Context) error {
 			var ocrErr error
-			text, ocrErr = a.client.OCRImage(reqCtx, pngBytes)
+			recognized, ocrErr = a.client.RecognizeImage(reqCtx, pngBytes, overlay)
 			if ocrErr != nil {
 				return ocrErr
 			}
 
-			text = strings.TrimSpace(text)
-			if text == "" {
+			recognized.Text = strings.TrimSpace(recognized.Text)
+			if recognized.Text == "" {
 				return errOCREmptyResult
 			}
 			return nil
@@ -508,9 +508,16 @@ func (a *App) handleOCRSelection(rect win.Rect) {
 		}
 
 		elapsedMS := time.Since(startedAt).Milliseconds()
-		log.Printf("app ocr success: elapsed_ms=%d source_chars=%d preview=%q", elapsedMS, len(text), previewText(text, 80))
+		log.Printf("app ocr success: elapsed_ms=%d source_chars=%d preview=%q", elapsedMS, len(recognized.Text), previewText(recognized.Text, 80))
 		a.setStatus("就绪")
-		a.pushResult(wmOCRRecognized, text, "", elapsedMS)
+		a.pushResult(wmOCRRecognized, uidaemon.ResultPayload{
+			Source:             recognized.Text,
+			Loading:            true,
+			ElapsedMS:          elapsedMS,
+			PendingTranslation: true,
+			ImagePNG:           recognized.ImagePNG,
+			Regions:            recognized.Regions,
+		})
 	}()
 }
 
@@ -520,23 +527,17 @@ func (a *App) finishBusy() {
 	a.resultMu.Unlock()
 }
 
-func (a *App) pushResult(message uint32, source, result string, elapsedMS int64) {
+func (a *App) pushResult(message uint32, payload uidaemon.ResultPayload) {
 	a.resultMu.Lock()
-	a.source = source
-	a.result = result
-	a.lastErr = ""
-	a.elapsedMS = elapsedMS
+	a.result = payload
 	a.resultMu.Unlock()
-	log.Printf("app push result: elapsed_ms=%d source_chars=%d result_chars=%d", elapsedMS, len(source), len(result))
+	log.Printf("app push result: elapsed_ms=%d source_chars=%d result_chars=%d", payload.ElapsedMS, len(payload.Source), len(payload.Result))
 	win.PostMessage(a.hwnd, message, 0, 0)
 }
 
 func (a *App) pushError(source, errMsg string) {
 	a.resultMu.Lock()
-	a.source = source
-	a.result = ""
-	a.lastErr = errMsg
-	a.elapsedMS = 0
+	a.result = uidaemon.ResultPayload{Source: source, Error: errMsg}
 	a.resultMu.Unlock()
 	log.Printf("app push error: source_chars=%d error=%q", len(source), errMsg)
 	win.PostMessage(a.hwnd, wmTranslateError, 0, 0)
@@ -544,10 +545,7 @@ func (a *App) pushError(source, errMsg string) {
 
 func (a *App) pushLoading(source string) {
 	a.resultMu.Lock()
-	a.source = source
-	a.result = ""
-	a.lastErr = ""
-	a.elapsedMS = 0
+	a.result = uidaemon.ResultPayload{Source: source, Loading: true}
 	a.resultMu.Unlock()
 	log.Printf("app push loading: source_chars=%d preview=%q", len(source), previewText(source, 120))
 	win.PostMessage(a.hwnd, wmTranslateLoad, 0, 0)
@@ -915,15 +913,11 @@ func (a *App) stopBackendForIdleTimeout(gen uint64, timeout time.Duration) {
 	}
 }
 
-func (a *App) showTranslation(pendingTranslation bool) {
+func (a *App) showTranslation() {
 	a.resultMu.Lock()
-	payload := uidaemon.ResultPayload{
-		Source:             a.source,
-		Result:             a.result,
-		Loading:            pendingTranslation,
-		ElapsedMS:          a.elapsedMS,
-		PendingTranslation: pendingTranslation,
-	}
+	payload := a.result
+	a.result.ImagePNG = ""
+	a.result.Regions = nil
 	a.resultMu.Unlock()
 
 	if err := a.showWailsResult(payload); err != nil {
@@ -936,8 +930,8 @@ func (a *App) showTranslation(pendingTranslation bool) {
 
 func (a *App) showError() {
 	a.resultMu.Lock()
-	source := a.source
-	errMsg := a.lastErr
+	source := a.result.Source
+	errMsg := a.result.Error
 	a.resultMu.Unlock()
 
 	if err := a.showWailsResult(uidaemon.ResultPayload{Source: source, Error: errMsg}); err != nil {
@@ -950,7 +944,7 @@ func (a *App) showError() {
 
 func (a *App) showLoading() {
 	a.resultMu.Lock()
-	source := a.source
+	source := a.result.Source
 	a.resultMu.Unlock()
 
 	if err := a.showWailsResult(uidaemon.ResultPayload{Source: source, Loading: true}); err != nil {
@@ -1055,7 +1049,7 @@ func mainWindowProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 	case wmTranslateDone, wmOCRRecognized:
 		log.Printf("main window proc: result ready")
-		currentApp.showTranslation(msg == wmOCRRecognized)
+		currentApp.showTranslation()
 		return 0
 	case wmTranslateError:
 		log.Printf("main window proc: translate error")

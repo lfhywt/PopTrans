@@ -13,6 +13,7 @@ import {
   FileText,
   Globe,
   ImageUp,
+  Info,
   Keyboard,
   Languages,
   Link,
@@ -32,6 +33,7 @@ import {
   Zap,
 } from "lucide"
 import { detect } from "tinyld"
+import { createScreenshotOverlay } from "./screenshot.js"
 import {
   HideWindow,
   OCRImage,
@@ -42,6 +44,7 @@ import {
   TranslateTo,
 } from "../wailsjs/go/wailsui/App"
 import {
+  BrowserOpenURL,
   EventsOn,
   WindowCenter,
   WindowIsMaximised,
@@ -68,6 +71,7 @@ const icons = {
   FileText,
   Globe,
   ImageUp,
+  Info,
   Keyboard,
   Languages,
   Link,
@@ -133,23 +137,25 @@ function targetLanguageOptions() {
   `
 }
 
-async function saveTargetLanguage(language) {
-  if ((state.config.target_language || "") === language) return
+async function saveConfigField(field, value) {
+  if (state.config[field] === value) return
   if (window.go?.wailsui?.App?.SaveConfig) {
-    await SaveConfig({ ...state.config, target_language: language })
+    await SaveConfig({ ...state.config, [field]: value })
   }
-  state.config.target_language = language
+  state.config[field] = value
 }
 
-async function translateText(text) {
+function translationTarget(text) {
+  const detectedLanguage = detect(text)
+  return state.config.target_language ||
+    (detectedLanguage && (detectedLanguage === "zh" ? "en" : "zh"))
+}
+
+async function translateText(text, target = translationTarget(text)) {
   if (!window.go?.wailsui?.App?.Translate) {
     await new Promise((resolve) => setTimeout(resolve, 420))
     return { result: `好的设计让工具退居幕后，专注于创造价值。（模拟译文：${text}）` }
   }
-  const detectedLanguage = detect(text)
-  const target =
-    state.config.target_language ||
-    (detectedLanguage && (detectedLanguage === "zh" ? "en" : "zh"))
   return target ? TranslateTo(text, target) : Translate(text)
 }
 
@@ -183,6 +189,7 @@ let state = {
     server_port: 8989,
     theme: "system",
     target_language: "",
+    screenshot_mode: "text",
     acceleration_device: "auto",
     cpu_threads: 0,
     ui_idle_minutes: 5,
@@ -500,6 +507,8 @@ function renderResult() {
         <div class="result-text error-text">${escapeHtml(result.error || "")}</div>
       </section>
     `
+  } else if (result.canvas) {
+    content.replaceChildren(result.canvas)
   } else {
     content.innerHTML = `
       <section class="text-section translation-section">
@@ -520,7 +529,7 @@ function renderResult() {
     `
   }
 
-  if (hasSource && (!hasError || request.pending_translation)) {
+  if (!result.canvas && hasSource && (!hasError || request.pending_translation)) {
     content.insertAdjacentHTML("beforeend", `
       <div class="section-rule"></div>
       <section class="text-section">
@@ -557,25 +566,42 @@ async function translatePopupResult(request, language) {
   const pending = { ...request, loading: true, result: "", error: "" }
   popupTranslation = pending
   const startedAt = performance.now()
+  const isCurrent = () => state.mode === "result" && popupTranslation === pending
   try {
     if (language !== undefined) {
       renderResult()
-      await saveTargetLanguage(language)
+      await saveConfigField("target_language", language)
     }
-    if (state.mode !== "result" || popupTranslation !== pending) return
+    if (!isCurrent()) return
+
+    // Translate the whole recognized text in one request: OCR line breaks are
+    // layout artifacts, and translating each line/box separately cuts sentences
+    // that wrap across lines.
     const translated = await translateText(request.source)
-    if (state.mode !== "result" || popupTranslation !== pending) return
+    if (!isCurrent()) return
     const result = (translated?.result || "").trim()
-    const elapsedMs = Number(translated?.elapsed_ms) || Math.round(performance.now() - startedAt)
+    const elapsedMs = Number(translated?.elapsed_ms)
+    let canvas
+    if (result && request.image_png && request.regions?.length) {
+      // The overlay only lays the translated paragraph over the screenshot;
+      // a drawing failure must not hide the text translation.
+      try {
+        canvas = await createScreenshotOverlay(request.image_png, request.regions, result)
+      } catch (overlayError) {
+        console.warn("screenshot overlay failed", overlayError)
+      }
+    }
+    if (!isCurrent()) return
     popupTranslation = {
       ...pending,
       loading: false,
       result,
+      canvas,
       error: result ? "" : "OCR 翻译结果为空",
-      elapsed_ms: (Number(request.elapsed_ms) || 0) + elapsedMs,
+      elapsed_ms: (Number(request.elapsed_ms) || 0) + (elapsedMs || Math.round(performance.now() - startedAt)),
     }
   } catch (error) {
-    if (state.mode !== "result" || popupTranslation !== pending) return
+    if (!isCurrent()) return
     popupTranslation = { ...pending, loading: false, error: readableError(error) }
   }
   renderResult()
@@ -1074,7 +1100,7 @@ function bindTranslateViewEvents() {
   targetSelect?.addEventListener("change", async () => {
     targetSelect.disabled = true
     try {
-      await saveTargetLanguage(targetSelect.value)
+      await saveConfigField("target_language", targetSelect.value)
       if (state.manualTranslate.translatedText) await handleManualTranslate()
     } catch (error) {
       state.manualTranslate.error = readableError(error)
@@ -1439,6 +1465,13 @@ function renderSettingsViewHTML() {
           <label class="field-label" for="ocrHotkeyDisplay">触发快捷键</label>
           <input class="hotkey-input" id="ocrHotkeyDisplay" value="${escapeHtml(state.config.ocr_hotkey_display || "")}" readonly ${state.config.ocr_enabled ? "" : "disabled"} />
         </div>
+        <div class="port-field source-sub-field">
+          <label class="field-label" for="settingsScreenshotMode">结果显示</label>
+          <select class="text-input language-select" id="settingsScreenshotMode">
+            <option value="text">提取文字</option>
+            <option value="overlay" ${state.config.screenshot_mode === "overlay" ? "selected" : ""}>原图覆盖</option>
+          </select>
+        </div>
       </section>
 
       <div class="section-rule"></div>
@@ -1560,6 +1593,19 @@ function renderSettingsViewHTML() {
           <p class="field-help" id="serverPortHelp">可用范围 1024-65535</p>
         </div>
       </section>
+
+      <div class="section-rule"></div>
+
+      <section class="settings-section" aria-labelledby="aboutHeading">
+        <div class="section-heading">
+          <div class="section-icon"><i data-lucide="info"></i></div>
+          <h2 id="aboutHeading">关于</h2>
+        </div>
+        <div class="about-authors">
+          <p>当前版本作者：<a href="https://github.com/lfhywt" target="_blank" rel="noopener noreferrer">lfhywt</a></p>
+          <p>原作者：<a href="https://github.com/ifocus9" target="_blank" rel="noopener noreferrer">ifocus9</a></p>
+        </div>
+      </section>
     </div>
   `
 }
@@ -1581,20 +1627,32 @@ function renderSettingsFooterHTML() {
 }
 
 function bindSettingsViewEvents() {
-  const targetSelect = document.querySelector("#settingsTargetLanguage")
-  targetSelect?.addEventListener("change", async () => {
-    const status = document.querySelector("#saveStatus")
-    targetSelect.disabled = true
-    try {
-      await saveTargetLanguage(targetSelect.value)
-      if (status) showStatus(status, "目标语言已保存", "success")
-    } catch (error) {
-      targetSelect.value = state.config.target_language || ""
-      if (status) showStatus(status, readableError(error), "error")
-    } finally {
-      targetSelect.disabled = false
-    }
+  document.querySelectorAll(".about-authors a").forEach((link) => {
+    link.addEventListener("click", (event) => {
+      if (!window.runtime?.BrowserOpenURL) return
+      event.preventDefault()
+      BrowserOpenURL(link.href)
+    })
   })
+  for (const [selector, field, savedMessage] of [
+    ["#settingsTargetLanguage", "target_language", "目标语言已保存"],
+    ["#settingsScreenshotMode", "screenshot_mode", "截图翻译模式已保存"],
+  ]) {
+    const select = document.querySelector(selector)
+    select?.addEventListener("change", async () => {
+      const status = document.querySelector("#saveStatus")
+      select.disabled = true
+      try {
+        await saveConfigField(field, select.value)
+        if (status) showStatus(status, savedMessage, "success")
+      } catch (error) {
+        select.value = state.config[field] ?? select.options[0].value
+        if (status) showStatus(status, readableError(error), "error")
+      } finally {
+        select.disabled = false
+      }
+    })
+  }
   bindHotkeyInput(document.querySelector("#hotkeyDisplay"))
   bindHotkeyInput(document.querySelector("#ocrHotkeyDisplay"))
   document

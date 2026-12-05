@@ -1092,6 +1092,18 @@ p {
   line-height: 1.35;
 }
 
+.about-authors {
+  display: grid;
+  gap: 6px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.about-authors a {
+  color: var(--accent-hover);
+  text-underline-offset: 2px;
+}
+
 .theme-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1614,6 +1626,12 @@ p {
 
 .result-content {
   padding: 14px 18px 16px;
+}
+
+.screenshot-overlay {
+  display: block;
+  max-width: 100%;
+  height: auto;
 }
 .result-shell .result-content {
   background: rgba(10, 8, 22, 0.26);

@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import logging
@@ -9,7 +10,7 @@ from pydantic import BaseModel
 from fastapi.responses import StreamingResponse
 from PIL import Image, UnidentifiedImageError
 
-from backend.ocr_service import OCRService
+from backend.ocr_service import OCRService, clear_text_regions
 from backend.runtime_paths import log_path, settings_path
 from backend.server_config import server_port
 from backend.translator import Translator, normalize_target_language
@@ -117,13 +118,21 @@ def _require_image_content_type(file: UploadFile) -> None:
 
 
 @app.post("/api/v1/ocr")
-def recognize_ocr(file: UploadFile = File(...)):
+def recognize_ocr(file: UploadFile = File(...), overlay: bool = Form(False)):
     """接收图片并进行 OCR 识别"""
     _require_image_content_type(file)
 
     try:
         image = _open_uploaded_image(file)
-        result = ocr_engine.recognize_image(image)
+        if not overlay:
+            return ocr_engine.recognize_image(image)
+
+        result = ocr_engine.recognize_image(image, include_regions=True)
+        result["image_png"] = ""
+        if result["regions"]:
+            buffer = io.BytesIO()
+            clear_text_regions(image, result["regions"]).save(buffer, format="PNG")
+            result["image_png"] = base64.b64encode(buffer.getvalue()).decode("ascii")
         return result
     except HTTPException:
         raise

@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"translate-plugin/internal/backend"
 )
 
 const (
@@ -44,12 +46,14 @@ type Status struct {
 
 // ResultPayload is pushed by the host to update the result window.
 type ResultPayload struct {
-	Source             string `json:"source"`
-	Result             string `json:"result"`
-	Error              string `json:"error"`
-	Loading            bool   `json:"loading"`
-	ElapsedMS          int64  `json:"elapsed_ms,omitempty"`
-	PendingTranslation bool   `json:"pending_translation,omitempty"`
+	Source             string              `json:"source"`
+	Result             string              `json:"result"`
+	Error              string              `json:"error"`
+	Loading            bool                `json:"loading"`
+	ElapsedMS          int64               `json:"elapsed_ms,omitempty"`
+	PendingTranslation bool                `json:"pending_translation,omitempty"`
+	ImagePNG           string              `json:"image_png,omitempty"`
+	Regions            []backend.OCRRegion `json:"regions,omitempty"`
 }
 
 // ConfigSavedPayload is sent from UI to host after settings are saved.

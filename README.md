@@ -94,6 +94,11 @@
 ---
 
 ## 💻 开发与构建 (面向开发者)
+### OCR 模型准备（v1.6.2）
+
+模型权重不放进 Git。若要重新打包 Windows 版，请先解压 [v1.6.2 Windows 发行包](https://github.com/lfhywt/PopTrans/releases/tag/v1.6.2)，把其中 `models/rapidocr/` 里的 `vi_PP-OCRv6_rec_infer.onnx`、`vi_PP-OCRv6_rec_dict.txt`、`korean_PP-OCRv5_rec_infer.onnx`、`japan_PP-OCRv6_rec_small.onnx` 和三个对应的 `*-LICENSE.txt` 复制到源码目录的 `assets/ocr/`。基础中文／英文 OCR 模型由 Python 依赖提供。
+
+
 
 项目划分为三大模块（Go 托盘宿主、Python AI 引擎、Vite 前端），开发与构建需要 **Go 1.26 + Node.js 20.19+/22.12+ + Python 3.12**。由于构建脚本为 Windows 批处理并依赖 Windows 原生能力，**打包发行版仅支持在 Windows 10/11 (x64) 上进行**。
 

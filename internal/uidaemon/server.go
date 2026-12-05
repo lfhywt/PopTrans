@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -175,6 +174,8 @@ func (s *Server) handleShowResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload ResultPayload
+	// Include room for the base64-encoded screenshot and its OCR regions.
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	if err := jsonDecode(r, &payload); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -237,7 +238,7 @@ func writeJSON(w http.ResponseWriter, value any) {
 
 func jsonDecode(r *http.Request, out any) error {
 	defer r.Body.Close()
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
 		return fmt.Errorf("decode body: %w", err)

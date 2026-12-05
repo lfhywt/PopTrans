@@ -47,10 +47,15 @@ type chatResponse struct {
 	} `json:"choices"`
 }
 
-type ocrResponse struct {
-	Text  string   `json:"text"`
-	Lines []string `json:"lines"`
-	Scale float64  `json:"scale"`
+type OCRRegion struct {
+	Text   string      `json:"text"`
+	Points [][]float64 `json:"points"`
+}
+
+type OCRResult struct {
+	Text     string      `json:"text"`
+	ImagePNG string      `json:"image_png"`
+	Regions  []OCRRegion `json:"regions"`
 }
 
 type OCRTranslateResult struct {
@@ -168,42 +173,50 @@ func (c *Client) TranslateTo(ctx context.Context, text, targetLang string) (stri
 }
 
 func (c *Client) OCRImage(ctx context.Context, imageBytes []byte) (string, error) {
+	recognized, err := c.RecognizeImage(ctx, imageBytes, false)
+	if err != nil {
+		return "", err
+	}
+	return recognized.Text, nil
+}
+
+func (c *Client) RecognizeImage(ctx context.Context, imageBytes []byte, overlay bool) (OCRResult, error) {
+	var decoded OCRResult
 	startedAt := time.Now()
 	log.Printf("backend ocr request start: bytes=%d", len(imageBytes))
 
-	body, contentType, err := multipartImageBody(imageBytes)
+	body, contentType, err := multipartImageBody(imageBytes, overlay)
 	if err != nil {
-		return "", err
+		return decoded, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/ocr", body)
 	if err != nil {
 		log.Printf("backend ocr request build failed: %v", err)
-		return "", err
+		return decoded, err
 	}
 	req.Header.Set("Content-Type", contentType)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		log.Printf("backend ocr request failed after %s: %v", time.Since(startedAt), err)
-		return "", err
+		return decoded, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		log.Printf("backend ocr non-200 after %s: status=%s body=%s", time.Since(startedAt), resp.Status, string(body))
-		return "", fmt.Errorf("ocr status: %s body: %s", resp.Status, string(body))
+		return decoded, fmt.Errorf("ocr status: %s body: %s", resp.Status, string(body))
 	}
 
-	var decoded ocrResponse
 	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
 		log.Printf("backend ocr decode failed after %s: %v", time.Since(startedAt), err)
-		return "", err
+		return decoded, err
 	}
 
 	log.Printf("backend ocr success after %s: chars=%d preview=%q", time.Since(startedAt), len(decoded.Text), previewText(decoded.Text, 120))
-	return decoded.Text, nil
+	return decoded, nil
 }
 
 func (c *Client) OCRTranslateImage(ctx context.Context, imageBytes []byte) (OCRTranslateResult, error) {
@@ -211,7 +224,7 @@ func (c *Client) OCRTranslateImage(ctx context.Context, imageBytes []byte) (OCRT
 	startedAt := time.Now()
 	log.Printf("backend ocr_translate request start: bytes=%d", len(imageBytes))
 
-	body, contentType, err := multipartImageBody(imageBytes)
+	body, contentType, err := multipartImageBody(imageBytes, false)
 	if err != nil {
 		return decoded, err
 	}
@@ -279,7 +292,7 @@ func detectImageFormat(data []byte) (mimeType, ext string) {
 	}
 }
 
-func multipartImageBody(imgBytes []byte) (*bytes.Buffer, string, error) {
+func multipartImageBody(imgBytes []byte, overlay bool) (*bytes.Buffer, string, error) {
 	mimeType, ext := detectImageFormat(imgBytes)
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -292,6 +305,11 @@ func multipartImageBody(imgBytes []byte) (*bytes.Buffer, string, error) {
 	}
 	if _, err := part.Write(imgBytes); err != nil {
 		return nil, "", err
+	}
+	if overlay {
+		if err := writer.WriteField("overlay", "true"); err != nil {
+			return nil, "", err
+		}
 	}
 	if err := writer.Close(); err != nil {
 		return nil, "", err

@@ -84,3 +84,6 @@ translate-ui-endpoint.json
 /.venv/
 /.build-tools/
 /output/
+
+# OCR model weights are distributed in the Windows release ZIP.
+/assets/ocr/

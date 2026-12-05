@@ -18,6 +18,8 @@ const (
 	DefaultUIIdleMinutes   = 5
 	DefaultAIIdleMinutes   = 15
 	MaxCpuThreads          = 256
+	ScreenshotModeText     = "text"
+	ScreenshotModeOverlay  = "overlay"
 	ModelSourceModelScope  = "modelscope"
 	ModelSourceHuggingFace = "huggingface"
 	ModelSourceCustom      = "custom"
@@ -34,6 +36,7 @@ type Config struct {
 	LoggingEnabled   bool   `json:"logging_enabled"`
 	ServerPort       int    `json:"server_port"`
 	TargetLanguage   string `json:"target_language"`
+	ScreenshotMode   string `json:"screenshot_mode"`
 	Theme            string `json:"theme"`
 	// AccelerationDevice: "auto" | "gpu" | "cpu"
 	AccelerationDevice string `json:"acceleration_device"`
@@ -64,6 +67,7 @@ var Default = Config{
 	OcrHotkeyDisplay:     "Ctrl+Alt+E",
 	LoggingEnabled:       false,
 	ServerPort:           DefaultServerPort,
+	ScreenshotMode:       ScreenshotModeText,
 	Theme:                "system",
 	AccelerationDevice:   "auto",
 	CpuThreads:           0,
@@ -164,6 +168,9 @@ func mergeDefaults(cfg *Config) {
 	}
 	if cfg.ServerPort == 0 {
 		cfg.ServerPort = Default.ServerPort
+	}
+	if cfg.ScreenshotMode != ScreenshotModeOverlay {
+		cfg.ScreenshotMode = Default.ScreenshotMode
 	}
 	if cfg.Theme != "light" && cfg.Theme != "dark" && cfg.Theme != "system" {
 		cfg.Theme = Default.Theme

@@ -1,16 +1,16 @@
 export namespace backend {
-	
+
 	export class Health {
 	    status: string;
 	    translator_ready: boolean;
 	    translator_status: string;
 	    ocr_loaded: boolean;
 	    device_info?: Record<string, any>;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Health(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.status = source["status"];
@@ -20,11 +20,25 @@ export namespace backend {
 	        this.device_info = source["device_info"];
 	    }
 	}
+	export class OCRRegion {
+	    text: string;
+	    points: number[][];
+
+	    static createFrom(source: any = {}) {
+	        return new OCRRegion(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.text = source["text"];
+	        this.points = source["points"];
+	    }
+	}
 
 }
 
 export namespace config {
-	
+
 	export class Config {
 	    hotkey: string;
 	    hotkey_display: string;
@@ -34,6 +48,7 @@ export namespace config {
 	    logging_enabled: boolean;
 	    server_port: number;
 	    target_language: string;
+	    screenshot_mode: string;
 	    theme: string;
 	    acceleration_device: string;
 	    cpu_threads: number;
@@ -42,11 +57,11 @@ export namespace config {
 	    launch_at_login: boolean;
 	    model_download_source: string;
 	    model_download_base_url: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.hotkey = source["hotkey"];
@@ -57,6 +72,7 @@ export namespace config {
 	        this.logging_enabled = source["logging_enabled"];
 	        this.server_port = source["server_port"];
 	        this.target_language = source["target_language"];
+	        this.screenshot_mode = source["screenshot_mode"];
 	        this.theme = source["theme"];
 	        this.acceleration_device = source["acceleration_device"];
 	        this.cpu_threads = source["cpu_threads"];
@@ -71,7 +87,7 @@ export namespace config {
 }
 
 export namespace uidaemon {
-	
+
 	export class ResultPayload {
 	    source: string;
 	    result: string;
@@ -79,11 +95,13 @@ export namespace uidaemon {
 	    loading: boolean;
 	    elapsed_ms?: number;
 	    pending_translation?: boolean;
-	
+	    image_png?: string;
+	    regions?: backend.OCRRegion[];
+
 	    static createFrom(source: any = {}) {
 	        return new ResultPayload(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.source = source["source"];
@@ -92,7 +110,27 @@ export namespace uidaemon {
 	        this.loading = source["loading"];
 	        this.elapsed_ms = source["elapsed_ms"];
 	        this.pending_translation = source["pending_translation"];
+	        this.image_png = source["image_png"];
+	        this.regions = this.convertValues(source["regions"], backend.OCRRegion);
 	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class Status {
 	    ready: boolean;
@@ -100,11 +138,11 @@ export namespace uidaemon {
 	    visible: boolean;
 	    settings_open: boolean;
 	    hotkeys_paused: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Status(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ready = source["ready"];
@@ -118,15 +156,15 @@ export namespace uidaemon {
 }
 
 export namespace wailsui {
-	
+
 	export class OCRResult {
 	    text: string;
 	    elapsed_ms: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new OCRResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.text = source["text"];
@@ -140,11 +178,13 @@ export namespace wailsui {
 	    loading: boolean;
 	    elapsed_ms?: number;
 	    pending_translation?: boolean;
-	
+	    image_png?: string;
+	    regions?: backend.OCRRegion[];
+
 	    static createFrom(source: any = {}) {
 	        return new ResultView(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.source = source["source"];
@@ -153,17 +193,37 @@ export namespace wailsui {
 	        this.loading = source["loading"];
 	        this.elapsed_ms = source["elapsed_ms"];
 	        this.pending_translation = source["pending_translation"];
+	        this.image_png = source["image_png"];
+	        this.regions = this.convertValues(source["regions"], backend.OCRRegion);
 	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class TranslateResult {
 	    source: string;
 	    result: string;
 	    elapsed_ms: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new TranslateResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.source = source["source"];
@@ -181,11 +241,11 @@ export namespace wailsui {
 	    startup_error: string;
 	    settings_open: boolean;
 	    visible: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new UIState(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.config = this.convertValues(source["config"], config.Config);
@@ -198,7 +258,7 @@ export namespace wailsui {
 	        this.settings_open = source["settings_open"];
 	        this.visible = source["visible"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;

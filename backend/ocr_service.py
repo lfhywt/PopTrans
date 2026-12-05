@@ -1,7 +1,10 @@
 import logging
 import os
+import re
 import tempfile
 import threading
+from pathlib import Path
+
 from PIL import Image
 
 from backend.runtime_paths import application_dir
@@ -18,6 +21,81 @@ _DEDUP_SIMILAR_SIZE_RATIO = 1.35
 _DEDUP_CHAR_WIDTH_RATIO = 0.45
 _DEDUP_CHAR_ASPECT_RATIO = 1.25
 
+# Vietnamese recognition model (PP-OCRv6 medium fine-tuned on Vietnamese).
+_VI_REC_MODEL_NAME = "vi_PP-OCRv6_rec_infer.onnx"
+_VI_DICT_NAME = "vi_PP-OCRv6_rec_dict.txt"
+# Korean recognition model (PP-OCRv5 mobile, character list embedded in ONNX).
+_KO_REC_MODEL_NAME = "korean_PP-OCRv5_rec_infer.onnx"
+# Japanese recognition model (PP-OCRv6 small multilingual, kanji + kana).
+_JA_REC_MODEL_NAME = "japan_PP-OCRv6_rec_small.onnx"
+
+# Below this confidence the Chinese model is probably looking at a script it
+# does not support (e.g. Hangul), so try the dedicated recognizers.
+_CONFIDENT_OCR_SCORE = 0.85
+_KOREAN_MIN_SCORE = 0.6
+_JAPANESE_MIN_SCORE = 0.65
+
+_CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+_HANGUL_CHAR_RE = re.compile(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]")
+_KANA_CHAR_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
+# Letters that only Vietnamese uses among Latin-script languages. Plain Latin-1
+# accents (é, à, ê, ô...) are shared with French/Spanish and are not enough to
+# decide that the screenshot is Vietnamese.
+_VIETNAMESE_CHAR_RE = re.compile(r"[\u01a0\u01a1\u01af\u01b0\u0103\u0111\u1ea0-\u1ef9]")
+_VIETNAMESE_VOWELS = (
+    "àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợ"
+    "ùúủũụưừứửữựỳýỷỹỵ"
+)
+# The Vietnamese recognizer systematically reads lowercase "l" as uppercase "I"
+# ("Ià" instead of "là"). Fix that confusion, but leave real "In"/"It" words alone.
+_VI_IL_CONFUSION_RE = re.compile(rf"\bIl(?=[{_VIETNAMESE_VOWELS}])")
+_VI_L_I_CONFUSION_RE = re.compile(rf"\bI(?=[{_VIETNAMESE_VOWELS}])")
+
+
+def contains_cjk(text: str) -> bool:
+    """Return True when the recognized text contains Han/Kana/Hangul characters."""
+    return bool(_CJK_CHAR_RE.search(text or ""))
+
+
+def contains_hangul(text: str) -> bool:
+    """Return True when the recognized text contains Hangul syllables/Jamo."""
+    return bool(_HANGUL_CHAR_RE.search(text or ""))
+
+
+def contains_kana(text: str) -> bool:
+    """Return True when the recognized text contains Hiragana/Katakana."""
+    return bool(_KANA_CHAR_RE.search(text or ""))
+
+
+def looks_vietnamese(text: str) -> bool:
+    """Return True when text contains Vietnamese-only letters/tone marks."""
+    return bool(_VIETNAMESE_CHAR_RE.search(text or ""))
+
+
+def clean_vietnamese_text(text: str) -> str:
+    """Undo the recognizer's ``l`` -> ``I`` confusion without touching other words."""
+    text = _VI_IL_CONFUSION_RE.sub("l", text or "")
+    return _VI_L_I_CONFUSION_RE.sub("l", text)
+
+
+
+def clear_text_regions(img: Image.Image, regions: list[dict]) -> Image.Image:
+    """修复截图中的 OCR 文字区域，保留其余像素。"""
+    import cv2
+    import numpy as np
+
+    mask = np.zeros((img.height, img.width), dtype=np.uint8)
+    size = np.array(img.size)
+    for region in regions:
+        points = np.rint(np.asarray(region["points"]) * size).astype(np.int32)
+        cv2.fillConvexPoly(mask, points, 255)
+
+    source = img if img.mode == "L" else img.convert("RGB")
+    cleared = Image.fromarray(cv2.inpaint(np.asarray(source), mask, 3, cv2.INPAINT_TELEA))
+    if img.mode == "RGBA":
+        cleared.putalpha(img.getchannel("A"))
+    return cleared
+
 
 class OCRService:
     """
@@ -26,6 +104,12 @@ class OCRService:
 
     def __init__(self):
         self._engine = None
+        self._vi_engine = None
+        self._vi_checked = False
+        self._ko_engine = None
+        self._ko_checked = False
+        self._ja_engine = None
+        self._ja_checked = False
         self._loading_lock = threading.Lock()
         self._run_lock = threading.Lock()
 
@@ -40,32 +124,150 @@ class OCRService:
             if self._engine is not None:
                 self._engine = None
                 logger.info("OCR 模型已释放")
+            self._vi_engine = None
+            self._vi_checked = False
+            self._ko_engine = None
+            self._ko_checked = False
+            self._ja_engine = None
+            self._ja_checked = False
 
     def _run_engine(self, engine, img):
         """Serialize RapidOCR ONNX inference calls across worker threads."""
         with self._run_lock:
             return engine(img)
 
+    @staticmethod
+    def _load_rapidocr(config_path: str):
+        from rapidocr_onnxruntime import RapidOCR
+
+        try:
+            return RapidOCR(config_path=config_path)
+        finally:
+            try:
+                os.remove(config_path)
+            except OSError:
+                pass
+
     def _ensure_engine(self):
-        """懒加载 RapidOCR"""
+        """懒加载 RapidOCR（中文/英文识别模型）"""
         with self._loading_lock:
             if self._engine is None:
                 logger.info("首次加载 RapidOCR 模型...")
-                from rapidocr_onnxruntime import RapidOCR
-
                 config_path = self._create_rapidocr_config()
-                try:
-                    self._engine = RapidOCR(config_path=config_path)
-                finally:
-                    try:
-                        os.remove(config_path)
-                    except OSError:
-                        pass
+                self._engine = self._load_rapidocr(config_path)
                 logger.info("RapidOCR 模型加载完成")
             return self._engine
 
+    def _ensure_vi_engine(self):
+        """懒加载越南语识别模型；模型缺失或损坏时回退为 None。"""
+        with self._loading_lock:
+            if self._vi_checked:
+                return self._vi_engine
+            self._vi_checked = True
+
+            paths = self._vietnamese_model_paths()
+            if paths is None:
+                logger.info("未找到越南语 OCR 模型，仅使用中文/英文模型")
+                return None
+
+            rec_model, dict_path = paths
+            logger.info("首次加载越南语 OCR 模型: %s", rec_model.name)
+            try:
+                config_path = self._create_rapidocr_config(
+                    rec_model=rec_model,
+                    rec_keys_path=dict_path,
+                )
+                self._vi_engine = self._load_rapidocr(config_path)
+                logger.info("越南语 OCR 模型加载完成")
+            except Exception:
+                self._vi_engine = None
+                logger.exception("越南语 OCR 模型加载失败，回退中文/英文模型")
+            return self._vi_engine
+
     @staticmethod
-    def _create_rapidocr_config() -> str:
+    def _model_roots():
+        # Source checkouts keep optional models under assets/ocr; the packaged
+        # app uses models/rapidocr next to the executable.
+        return [
+            application_dir() / "models" / "rapidocr",
+            Path(__file__).resolve().parents[1] / "assets" / "ocr",
+        ]
+
+    @classmethod
+    def _vietnamese_model_paths(cls):
+        """Resolve the bundled Vietnamese recognition model and charset."""
+        for root in cls._model_roots():
+            rec_model = root / _VI_REC_MODEL_NAME
+            dict_path = root / _VI_DICT_NAME
+            if rec_model.is_file() and dict_path.is_file():
+                return rec_model, dict_path
+        return None
+
+    @classmethod
+    def _korean_model_paths(cls):
+        """Resolve the bundled Korean recognition model."""
+        for root in cls._model_roots():
+            rec_model = root / _KO_REC_MODEL_NAME
+            if rec_model.is_file():
+                return rec_model
+        return None
+
+    def _ensure_ko_engine(self):
+        """懒加载韩语识别模型；模型缺失或损坏时回退为 None。"""
+        with self._loading_lock:
+            if self._ko_checked:
+                return self._ko_engine
+            self._ko_checked = True
+
+            rec_model = self._korean_model_paths()
+            if rec_model is None:
+                logger.info("未找到韩语 OCR 模型，跳过韩语识别")
+                return None
+
+            logger.info("首次加载韩语 OCR 模型: %s", rec_model.name)
+            try:
+                config_path = self._create_rapidocr_config(rec_model=rec_model)
+                self._ko_engine = self._load_rapidocr(config_path)
+                logger.info("韩语 OCR 模型加载完成")
+            except Exception:
+                self._ko_engine = None
+                logger.exception("韩语 OCR 模型加载失败，回退中文/英文模型")
+            return self._ko_engine
+
+    @classmethod
+    def _japanese_model_paths(cls):
+        """Resolve the bundled Japanese recognition model."""
+        for root in cls._model_roots():
+            rec_model = root / _JA_REC_MODEL_NAME
+            if rec_model.is_file():
+                return rec_model
+        return None
+
+    def _ensure_ja_engine(self):
+        """懒加载日语识别模型；模型缺失或损坏时回退为 None。"""
+        with self._loading_lock:
+            if self._ja_checked:
+                return self._ja_engine
+            self._ja_checked = True
+
+            rec_model = self._japanese_model_paths()
+            if rec_model is None:
+                logger.info("未找到日语 OCR 模型，跳过日语识别")
+                return None
+
+            logger.info("首次加载日语 OCR 模型: %s", rec_model.name)
+            try:
+                config_path = self._create_rapidocr_config(rec_model=rec_model)
+                self._ja_engine = self._load_rapidocr(config_path)
+                logger.info("日语 OCR 模型加载完成")
+            except Exception:
+                self._ja_engine = None
+                logger.exception("日语 OCR 模型加载失败，回退中文/英文模型")
+            return self._ja_engine
+
+
+    @staticmethod
+    def _create_rapidocr_config(rec_model=None, rec_keys_path=None) -> str:
         import rapidocr_onnxruntime
         import yaml
 
@@ -75,12 +277,25 @@ class OCRService:
             config = yaml.safe_load(file)
 
         model_dir = application_dir() / "models" / "rapidocr"
-        model_paths = {
-            "Det": model_dir / "ch_PP-OCRv4_det_infer.onnx",
-            "Rec": model_dir / "ch_PP-OCRv4_rec_infer.onnx",
-            "Cls": model_dir / "ch_ppocr_mobile_v2.0_cls_infer.onnx",
-        }
-        missing = [str(path) for path in model_paths.values() if not path.is_file()]
+        package_models = Path(package_dir) / "models"
+
+        det_path = model_dir / "ch_PP-OCRv4_det_infer.onnx"
+        if not det_path.is_file():
+            det_path = package_models / det_path.name
+        cls_path = model_dir / "ch_ppocr_mobile_v2.0_cls_infer.onnx"
+        if not cls_path.is_file():
+            cls_path = package_models / cls_path.name
+
+        if rec_model is None:
+            rec_path = model_dir / "ch_PP-OCRv4_rec_infer.onnx"
+            if not rec_path.is_file():
+                rec_path = package_models / rec_path.name
+        else:
+            rec_path = Path(rec_model)
+
+        missing = [str(path) for path in (det_path, rec_path) if not path.is_file()]
+        if rec_keys_path is not None and not Path(rec_keys_path).is_file():
+            missing.append(str(rec_keys_path))
         if missing:
             raise FileNotFoundError(
                 "RapidOCR model files are missing: " + ", ".join(missing)
@@ -89,11 +304,15 @@ class OCRService:
         config["Global"]["use_det"] = True
         config["Global"]["use_cls"] = False
         config["Global"]["use_rec"] = True
-        config["Det"]["model_path"] = os.fspath(model_paths["Det"])
+        config["Det"]["model_path"] = os.fspath(det_path)
         config["Det"]["box_thresh"] = 0.4
         config["Det"]["unclip_ratio"] = 1.8
-        config["Rec"]["model_path"] = os.fspath(model_paths["Rec"])
-        config["Cls"]["model_path"] = os.fspath(model_paths["Cls"])
+        config["Rec"]["model_path"] = os.fspath(rec_path)
+        config["Cls"]["model_path"] = os.fspath(cls_path)
+        if rec_keys_path is not None:
+            config["Rec"]["rec_keys_path"] = os.fspath(rec_keys_path)
+        else:
+            config["Rec"].pop("rec_keys_path", None)
 
         file = tempfile.NamedTemporaryFile(
             mode="w",
@@ -107,6 +326,7 @@ class OCRService:
             return file.name
         finally:
             file.close()
+
 
     @staticmethod
     def _max_area_limited_scale(size: tuple) -> float:
@@ -138,7 +358,12 @@ class OCRService:
         return None
 
     @classmethod
-    def _preprocess_image(cls, img: Image.Image, scale_factor: float = None) -> tuple:
+    def _preprocess_image(
+        cls,
+        img: Image.Image,
+        scale_factor: float = None,
+        keep_color: bool = False,
+    ) -> tuple:
         gray = img.convert("L")
         w, h = gray.size
         if scale_factor is None:
@@ -147,8 +372,9 @@ class OCRService:
             safe_cap = min(float(scale_factor), cls._max_area_limited_scale((w, h)))
             scale_factor = cls._scale_step_floor(safe_cap)
 
+        source = img.convert("RGB") if keep_color else gray
         if scale_factor > 1.0:
-            upscaled = gray.resize(
+            upscaled = source.resize(
                 (
                     max(1, int(round(w * scale_factor))),
                     max(1, int(round(h * scale_factor))),
@@ -156,14 +382,14 @@ class OCRService:
                 Image.LANCZOS,
             )
         else:
-            upscaled = gray
+            upscaled = source
 
-        hist = upscaled.histogram()
+        hist = gray.histogram()
         total = sum(hist)
         if total > 0:
             dark_px = sum(hist[:128])
             if dark_px > total * 0.5:
-                upscaled = upscaled.point(lambda x: 255 - x, mode="L")
+                upscaled = Image.eval(upscaled, lambda x: 255 - x)
 
         return upscaled.convert("RGB"), scale_factor
 
@@ -272,19 +498,140 @@ class OCRService:
             logger.debug("OCR 几何去重: %d -> %d", len(boxes), len(kept))
         return kept
 
-    def recognize_image(self, img: Image.Image) -> dict:
-        """
-        接收 PIL Image 进行 OCR 识别。
-        返回格式:
-        {
-            "text": "完整的拼接文本",
-            "lines": ["第一行", "第二行"],
-            "raw_results": [...] # 原始 OCR 结果，可选
-        }
-        """
-        engine = self._ensure_engine()
+    def recognize_image(self, img: Image.Image, include_regions: bool = False) -> dict:
+        """接收 PIL Image 进行 OCR 识别，可同时返回归一化的文字区域。
 
-        primary_img, primary_scale = self._preprocess_image(img)
+        先用中文/英文模型识别，再按文字特征路由：
+        - 结果含假名：按日语处理，交给日语模型；
+        - 置信度高且含 CJK 字符：按中文处理，直接返回；
+        - 置信度低：可能是韩文（中文模型会把谚文认成汉字），先试韩语模型；
+        - 不含 CJK：可能是越南语，尝试越南语模型。
+        只有对应识别结果出现目标文字特征时才替换，否则保留原结果。
+        """
+        result = self._recognize_with_engine(self._ensure_engine(), img, include_regions)
+        text = result.get("text", "")
+        if text and not any(char.isalpha() for char in text):
+            return result
+
+        # Kana is a strong Japanese signal even when the Chinese model reports
+        # high confidence on the kanji it did recognize.
+        if contains_kana(text):
+            japanese = self._recognize_japanese(img, include_regions)
+            if japanese is not None:
+                return japanese
+            return result
+
+        confident = float(result.get("avg_score") or 0.0) >= _CONFIDENT_OCR_SCORE
+
+        if confident and contains_cjk(text):
+            return result
+
+        if not confident or not text:
+            korean = self._recognize_korean(img, include_regions)
+            if korean is not None:
+                return korean
+            japanese = self._recognize_japanese(img, include_regions)
+            if japanese is not None:
+                return japanese
+
+        if contains_cjk(text):
+            return result
+
+        vietnamese = self._recognize_vietnamese(img, include_regions)
+        if vietnamese is not None:
+            return vietnamese
+        return result
+
+    def _recognize_korean(self, img: Image.Image, include_regions: bool):
+        engine = self._ensure_ko_engine()
+        if engine is None:
+            return None
+        try:
+            result = self._recognize_with_engine(
+                engine,
+                img,
+                include_regions,
+                keep_color=True,
+            )
+        except Exception:
+            logger.exception("韩语 OCR 识别失败，回退中文/英文结果")
+            return None
+        if not contains_hangul(result.get("text", "")):
+            return None
+        if float(result.get("avg_score") or 0.0) < _KOREAN_MIN_SCORE:
+            return None
+        self._apply_nfc_normalization(result)
+        logger.info("OCR 采用韩语识别结果")
+        return result
+
+    def _recognize_japanese(self, img: Image.Image, include_regions: bool):
+        engine = self._ensure_ja_engine()
+        if engine is None:
+            return None
+        try:
+            result = self._recognize_with_engine(
+                engine,
+                img,
+                include_regions,
+                keep_color=True,
+            )
+        except Exception:
+            logger.exception("日语 OCR 识别失败，回退中文/英文结果")
+            return None
+        if not contains_kana(result.get("text", "")):
+            return None
+        if float(result.get("avg_score") or 0.0) < _JAPANESE_MIN_SCORE:
+            return None
+        self._apply_nfc_normalization(result)
+        logger.info("OCR 采用日语识别结果")
+        return result
+
+    def _recognize_vietnamese(self, img: Image.Image, include_regions: bool):
+        engine = self._ensure_vi_engine()
+        if engine is None:
+            return None
+        try:
+            result = self._recognize_with_engine(
+                engine,
+                img,
+                include_regions,
+                keep_color=True,
+            )
+        except Exception:
+            logger.exception("越南语 OCR 识别失败，回退中文/英文结果")
+            return None
+        if not looks_vietnamese(result.get("text", "")):
+            return None
+        self._apply_vietnamese_cleanup(result)
+        logger.info("OCR 采用越南语识别结果")
+        return result
+
+    @staticmethod
+    def _apply_nfc_normalization(result: dict) -> None:
+        import unicodedata
+
+        lines = [unicodedata.normalize("NFC", line) for line in result.get("lines", [])]
+        result["lines"] = lines
+        result["text"] = "\n".join(lines).strip()
+        for region in result.get("regions", []):
+            region["text"] = unicodedata.normalize("NFC", region.get("text", ""))
+
+    @staticmethod
+    def _apply_vietnamese_cleanup(result: dict) -> None:
+        lines = [clean_vietnamese_text(line) for line in result.get("lines", [])]
+        result["lines"] = lines
+        result["text"] = "\n".join(lines).strip()
+        for region in result.get("regions", []):
+            region["text"] = clean_vietnamese_text(region.get("text", ""))
+
+    def _recognize_with_engine(
+        self,
+        engine,
+        img: Image.Image,
+        include_regions: bool = False,
+        keep_color: bool = False,
+    ) -> dict:
+        primary_img, primary_scale = self._preprocess_image(img, keep_color=keep_color)
         logger.info(
             "截图预处理完成(%dx%d, %.1fx)，开始 OCR 识别...",
             primary_img.size[0],
@@ -297,22 +644,27 @@ class OCRService:
 
         merged = primary_result or []
         chosen_scale = primary_scale
+        chosen_size = primary_img.size
+        chosen_stats = primary_stats
 
         retry_scale = self._next_scale_factor(img.size, primary_scale)
         if self._needs_retry(primary_stats, retry_scale):
-            retry_img, retry_scale = self._preprocess_image(img, scale_factor=retry_scale)
+            retry_img, retry_scale = self._preprocess_image(
+                img,
+                scale_factor=retry_scale,
+                keep_color=keep_color,
+            )
             retry_result, _ = self._run_engine(engine, retry_img)
             retry_stats = self._summarize_ocr_result(retry_result)
 
             if self._result_quality_score(retry_stats) >= self._result_quality_score(primary_stats):
                 merged = retry_result or []
                 chosen_scale = retry_scale
+                chosen_size = retry_img.size
+                chosen_stats = retry_stats
                 logger.info("OCR 回退启用: 采用 %.1fx 结果", retry_scale)
             else:
                 logger.info("OCR 回退放弃: 保留 %.1fx 首轮结果", primary_scale)
-
-        if not merged:
-            return {"text": "", "lines": [], "scale": chosen_scale}
 
         raw_boxes = []
         for item in merged:
@@ -329,10 +681,18 @@ class OCRService:
             x_right = max(xs)
             height = y_bottom - y_top
             width = x_right - x_left
-            raw_boxes.append((y_top, y_bottom, x_left, x_right, text, height, width, score))
+            raw_boxes.append((y_top, y_bottom, x_left, x_right, text, height, width, score, box))
 
+        result = {
+            "text": "",
+            "lines": [],
+            "scale": chosen_scale,
+            "avg_score": round(float(chosen_stats.get("avg_score") or 0.0), 6),
+        }
+        if include_regions:
+            result["regions"] = []
         if not raw_boxes:
-            return {"text": "", "lines": [], "scale": chosen_scale}
+            return result
 
         boxes = self._dedupe_boxes(raw_boxes)
 
@@ -364,9 +724,19 @@ class OCRService:
             texts = [b[4].strip() for b in line if b[4].strip()]
             output_lines.append(" ".join(texts))
 
-        text = "\n".join(output_lines).strip()
-        return {
-            "text": text,
-            "lines": output_lines,
-            "scale": chosen_scale
-        }
+        result["text"] = "\n".join(output_lines).strip()
+        result["lines"] = output_lines
+        if include_regions:
+            width, height = chosen_size
+            result["regions"] = [
+                {
+                    "text": box[4].strip(),
+                    "points": [
+                        [max(0.0, min(1.0, float(x) / width)), max(0.0, min(1.0, float(y) / height))]
+                        for x, y in box[8]
+                    ],
+                }
+                for line in lines
+                for box in line
+            ]
+        return result
