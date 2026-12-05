@@ -93,6 +93,7 @@ type ResultView struct {
 	PendingTranslation bool                `json:"pending_translation,omitempty"`
 	ImagePNG           string              `json:"image_png,omitempty"`
 	Regions            []backend.OCRRegion `json:"regions,omitempty"`
+	Layout             string              `json:"layout,omitempty"`
 }
 
 // LaunchOptions configures translate-ui without passing secrets on the command line.
@@ -727,6 +728,7 @@ func (a *App) ShowResult(payload uidaemon.ResultPayload) error {
 		PendingTranslation: payload.PendingTranslation,
 		ImagePNG:           payload.ImagePNG,
 		Regions:            payload.Regions,
+		Layout:             payload.Layout,
 	}
 	a.cancelIdleExitLocked()
 	a.mu.Unlock()

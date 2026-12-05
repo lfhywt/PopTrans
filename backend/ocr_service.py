@@ -35,6 +35,14 @@ _CONFIDENT_OCR_SCORE = 0.85
 _KOREAN_MIN_SCORE = 0.6
 _JAPANESE_MIN_SCORE = 0.65
 
+# Layout detection thresholds for the in-place overlay. Dense tables, slides
+# and multi-column pages cannot be re-flowed paragraph-style without overlap,
+# so the client falls back to plain text for them.
+_COMPLEX_LAYOUT_MIN_REGIONS = 40
+_LAYOUT_MAX_GAP_RATIO = 2.5
+_LAYOUT_LONG_LINE_RATIO = 0.55
+_LAYOUT_LONG_LINE_MIN_SHARE = 0.6
+
 _CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
 _HANGUL_CHAR_RE = re.compile(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]")
 _KANA_CHAR_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
@@ -76,6 +84,77 @@ def clean_vietnamese_text(text: str) -> str:
     """Undo the recognizer's ``l`` -> ``I`` confusion without touching other words."""
     text = _VI_IL_CONFUSION_RE.sub("l", text or "")
     return _VI_L_I_CONFUSION_RE.sub("l", text)
+
+
+def _region_boxes(regions) -> list[tuple]:
+    boxes = []
+    for region in regions or []:
+        points = region.get("points") or []
+        if len(points) < 3:
+            continue
+        xs = [float(point[0]) for point in points]
+        ys = [float(point[1]) for point in points]
+        boxes.append((min(xs), max(xs), min(ys), max(ys)))
+    return boxes
+
+
+def _group_layout_lines(boxes: list[tuple], median_height: float) -> list[list[tuple]]:
+    ordered = sorted(boxes, key=lambda box: ((box[2] + box[3]) / 2, box[0]))
+    lines: list[dict] = []
+    for box in ordered:
+        center = (box[2] + box[3]) / 2
+        for line in lines:
+            if abs(line["center"] - center) <= median_height * 0.5:
+                line["boxes"].append(box)
+                top = min(item[2] for item in line["boxes"])
+                bottom = max(item[3] for item in line["boxes"])
+                line["center"] = (top + bottom) / 2
+                break
+        else:
+            lines.append({"center": center, "boxes": [box]})
+    return [line["boxes"] for line in lines]
+
+
+def detect_layout(regions) -> str:
+    """Return ``"complex"`` when the OCR layout is not a single-column paragraph.
+
+    Tables, slides/diagrams, forms and multi-column pages get ``"complex"`` so
+    the overlay client can show plain text instead of drawing overlapping
+    translations across unrelated text boxes.
+    """
+    count = len(regions or [])
+    if count == 0:
+        return "paragraph"
+    if count >= _COMPLEX_LAYOUT_MIN_REGIONS:
+        return "complex"
+
+    boxes = _region_boxes(regions)
+    if len(boxes) < 3:
+        return "paragraph"
+    heights = sorted(box[3] - box[2] for box in boxes)
+    median_height = heights[len(heights) // 2] or 1e-6
+    lines = _group_layout_lines(boxes, median_height)
+    if len(lines) < 3:
+        return "paragraph"
+
+    max_gap = 0.0
+    for line in lines:
+        ordered = sorted(line, key=lambda box: box[0])
+        for left, right in zip(ordered, ordered[1:]):
+            max_gap = max(max_gap, right[0] - left[1])
+    if max_gap / max(median_height, 1e-6) > _LAYOUT_MAX_GAP_RATIO:
+        return "complex"
+
+    widths = [
+        max(box[1] for box in line) - min(box[0] for box in line) for line in lines
+    ]
+    max_width = max(widths) or 1e-6
+    long_share = sum(
+        1 for width in widths if width >= max_width * _LAYOUT_LONG_LINE_RATIO
+    ) / len(widths)
+    if long_share < _LAYOUT_LONG_LINE_MIN_SHARE:
+        return "complex"
+    return "paragraph"
 
 
 
@@ -691,6 +770,7 @@ class OCRService:
         }
         if include_regions:
             result["regions"] = []
+            result["layout"] = "paragraph"
         if not raw_boxes:
             return result
 
@@ -739,4 +819,5 @@ class OCRService:
                 for line in lines
                 for box in line
             ]
+            result["layout"] = detect_layout(result["regions"])
         return result

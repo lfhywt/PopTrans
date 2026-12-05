@@ -34,6 +34,7 @@ import {
 } from "lucide"
 import { detect } from "tinyld"
 import { createScreenshotOverlay } from "./screenshot.js"
+import { createTableOverlay } from "./table-overlay.js"
 import {
   HideWindow,
   OCRImage,
@@ -464,7 +465,7 @@ function renderResult() {
 
   const languagePicker = document.querySelector("#resultLanguage")
   if (languagePicker) {
-    languagePicker.innerHTML = request.pending_translation
+    languagePicker.innerHTML = hasSource
       ? renderResultLanguagePicker(isLoading)
       : ""
   }
@@ -509,6 +510,16 @@ function renderResult() {
     `
   } else if (result.canvas) {
     content.replaceChildren(result.canvas)
+    if (result.layout === "table") {
+      const details = document.createElement("details")
+      const summary = document.createElement("summary")
+      summary.textContent = "查看完整译文"
+      const text = document.createElement("div")
+      text.className = "result-text translated-text"
+      text.textContent = result.result || ""
+      details.append(summary, text)
+      content.append(details)
+    }
   } else {
     content.innerHTML = `
       <section class="text-section translation-section">
@@ -527,6 +538,13 @@ function renderResult() {
         }
       </section>
     `
+  }
+
+  if (!hasError && result.layout_notice && (!result.canvas || result.layout === "table")) {
+    content.insertAdjacentHTML(
+      "afterbegin",
+      `<p class="result-layout-note">${escapeHtml(result.layout_notice)}</p>`,
+    )
   }
 
   if (!result.canvas && hasSource && (!hasError || request.pending_translation)) {
@@ -566,6 +584,7 @@ async function translatePopupResult(request, language) {
   const pending = { ...request, loading: true, result: "", error: "" }
   popupTranslation = pending
   const startedAt = performance.now()
+  let target
   const isCurrent = () => state.mode === "result" && popupTranslation === pending
   try {
     if (language !== undefined) {
@@ -577,12 +596,16 @@ async function translatePopupResult(request, language) {
     // Translate the whole recognized text in one request: OCR line breaks are
     // layout artifacts, and translating each line/box separately cuts sentences
     // that wrap across lines.
-    const translated = await translateText(request.source)
+    target = translationTarget(request.source)
+    const translated = await translateText(request.source, target)
     if (!isCurrent()) return
     const result = (translated?.result || "").trim()
     const elapsedMs = Number(translated?.elapsed_ms)
+    // Tables/slides/multi-column pages cannot be re-flowed in place without
+    // overlapping unrelated boxes; show plain text and say why.
+    const complexLayout = request.layout === "complex"
     let canvas
-    if (result && request.image_png && request.regions?.length) {
+    if (!complexLayout && request.layout !== "table" && result && request.image_png && request.regions?.length) {
       // The overlay only lays the translated paragraph over the screenshot;
       // a drawing failure must not hide the text translation.
       try {
@@ -598,6 +621,9 @@ async function translatePopupResult(request, language) {
       result,
       canvas,
       error: result ? "" : "OCR 翻译结果为空",
+      layout_notice: complexLayout
+        ? "检测到表格 / 多栏排版，已切换为文字显示，避免覆盖模式文字重叠"
+        : request.layout === "table" && result ? "正在尝试覆盖可确认的格子，完整译文已就绪" : "",
       elapsed_ms: (Number(request.elapsed_ms) || 0) + (elapsedMs || Math.round(performance.now() - startedAt)),
     }
   } catch (error) {
@@ -605,6 +631,34 @@ async function translatePopupResult(request, language) {
     popupTranslation = { ...pending, loading: false, error: readableError(error) }
   }
   renderResult()
+
+  // Full text is already visible while optional in-place labels are prepared.
+  const shown = popupTranslation
+  if (shown.layout !== "table" || !shown.result || !shown.image_png || !shown.regions?.length) return
+  if (!target) {
+    popupTranslation = { ...shown, layout_notice: "请先选择目标语种，再尝试表格覆盖" }
+    renderResult()
+    return
+  }
+  const stillShown = () => state.mode === "result" && popupTranslation === shown
+  try {
+    const overlay = await createTableOverlay(
+      shown.image_png, shown.regions, (source) => translateText(source, target), stillShown,
+    )
+    if (!stillShown()) return
+    popupTranslation = {
+      ...shown, canvas: overlay?.canvas,
+      layout_notice: overlay
+        ? "已覆盖 " + overlay.count + " 个可确认的单元格；其余格子保留原文"
+        : "没有能安全覆盖的单元格，已保留文字译文",
+    }
+    renderResult()
+  } catch (error) {
+    console.warn("table overlay failed", error)
+    if (!stillShown()) return
+    popupTranslation = { ...shown, layout_notice: "表格覆盖失败，已保留文字译文" }
+    renderResult()
+  }
 }
 
 function isFailureStatusText(text) {

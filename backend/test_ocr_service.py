@@ -8,6 +8,7 @@ from backend.ocr_service import (
     contains_cjk,
     contains_hangul,
     contains_kana,
+    detect_layout,
     looks_vietnamese,
 )
 
@@ -70,6 +71,54 @@ class OCRTextHelpersTest(unittest.TestCase):
         # Real words starting with In/It must be preserved.
         self.assertEqual(clean_vietnamese_text("In ấn"), "In ấn")
         self.assertEqual(clean_vietnamese_text("It ra"), "It ra")
+
+
+class LayoutDetectionTest(unittest.TestCase):
+    @staticmethod
+    def _region(left, top, width, height):
+        return {
+            "text": "x",
+            "points": [
+                [left, top],
+                [left + width, top],
+                [left + width, top + height],
+                [left, top + height],
+            ],
+        }
+
+    def test_empty_layout_is_paragraph(self):
+        self.assertEqual(detect_layout([]), "paragraph")
+
+    def test_single_column_paragraph(self):
+        regions = [self._region(0.1, 0.1 + i * 0.08, 0.8, 0.06) for i in range(5)]
+        self.assertEqual(detect_layout(regions), "paragraph")
+
+    def test_many_cell_table_is_complex(self):
+        regions = [
+            self._region(0.05 + col * 0.15, 0.05 + row * 0.1, 0.12, 0.05)
+            for row in range(8)
+            for col in range(6)
+        ]
+        self.assertEqual(detect_layout(regions), "complex")
+
+    def test_slide_columns_are_complex(self):
+        regions = [
+            self._region(0.05, 0.1 + row * 0.2, 0.1, 0.05) for row in range(3)
+        ] + [self._region(0.8, 0.1 + row * 0.2, 0.1, 0.05) for row in range(3)]
+        self.assertEqual(detect_layout(regions), "complex")
+
+    def test_small_form_with_large_gaps_is_complex(self):
+        regions = [
+            self._region(0.05, 0.1 + row * 0.15, 0.15, 0.05) for row in range(4)
+        ] + [self._region(0.7, 0.1 + row * 0.15, 0.15, 0.05) for row in range(4)]
+        self.assertEqual(detect_layout(regions), "complex")
+
+    def test_two_line_paragraph_stays_simple(self):
+        regions = [
+            self._region(0.1, 0.2, 0.8, 0.08),
+            self._region(0.1, 0.35, 0.5, 0.08),
+        ]
+        self.assertEqual(detect_layout(regions), "paragraph")
 
 
 class OCRLanguageRoutingTest(unittest.TestCase):

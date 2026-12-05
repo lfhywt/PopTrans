@@ -56,6 +56,7 @@ type OCRResult struct {
 	Text     string      `json:"text"`
 	ImagePNG string      `json:"image_png"`
 	Regions  []OCRRegion `json:"regions"`
+	Layout   string      `json:"layout"`
 }
 
 type OCRTranslateResult struct {

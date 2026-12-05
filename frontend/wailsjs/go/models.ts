@@ -97,6 +97,7 @@ export namespace uidaemon {
 	    pending_translation?: boolean;
 	    image_png?: string;
 	    regions?: backend.OCRRegion[];
+	    layout?: string;
 
 	    static createFrom(source: any = {}) {
 	        return new ResultPayload(source);
@@ -112,6 +113,7 @@ export namespace uidaemon {
 	        this.pending_translation = source["pending_translation"];
 	        this.image_png = source["image_png"];
 	        this.regions = this.convertValues(source["regions"], backend.OCRRegion);
+	        this.layout = source["layout"];
 	    }
 
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -180,6 +182,7 @@ export namespace wailsui {
 	    pending_translation?: boolean;
 	    image_png?: string;
 	    regions?: backend.OCRRegion[];
+	    layout?: string;
 
 	    static createFrom(source: any = {}) {
 	        return new ResultView(source);
@@ -195,6 +198,7 @@ export namespace wailsui {
 	        this.pending_translation = source["pending_translation"];
 	        this.image_png = source["image_png"];
 	        this.regions = this.convertValues(source["regions"], backend.OCRRegion);
+	        this.layout = source["layout"];
 	    }
 
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

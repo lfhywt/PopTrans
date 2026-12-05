@@ -330,6 +330,8 @@ func (a *App) ensureBackendReady() {
 }
 
 func (a *App) handleTranslate() {
+	// Snapshot the tray settings before starting the asynchronous request.
+	targetLanguage := a.cfg.TargetLanguage
 	a.resultMu.Lock()
 	if a.busy {
 		a.resultMu.Unlock()
@@ -380,7 +382,7 @@ func (a *App) handleTranslate() {
 			a.setStatus(status)
 		}, func(reqCtx context.Context) error {
 			var translateErr error
-			result, translateErr = a.client.Translate(reqCtx, text)
+			result, translateErr = a.client.TranslateTo(reqCtx, text, targetLanguage)
 			return translateErr
 		})
 		if err != nil {
@@ -517,6 +519,7 @@ func (a *App) handleOCRSelection(rect win.Rect) {
 			PendingTranslation: true,
 			ImagePNG:           recognized.ImagePNG,
 			Regions:            recognized.Regions,
+			Layout:             recognized.Layout,
 		})
 	}()
 }

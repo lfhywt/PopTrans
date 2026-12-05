@@ -13,6 +13,7 @@ from PIL import Image, UnidentifiedImageError
 from backend.ocr_service import OCRService, clear_text_regions
 from backend.runtime_paths import log_path, settings_path
 from backend.server_config import server_port
+from backend.table_layout import find_table_labels
 from backend.translator import Translator, normalize_target_language
 
 
@@ -129,10 +130,27 @@ def recognize_ocr(file: UploadFile = File(...), overlay: bool = Form(False)):
 
         result = ocr_engine.recognize_image(image, include_regions=True)
         result["image_png"] = ""
-        if result["regions"]:
-            buffer = io.BytesIO()
-            clear_text_regions(image, result["regions"]).save(buffer, format="PNG")
-            result["image_png"] = base64.b64encode(buffer.getvalue()).decode("ascii")
+        # A confirmed grid uses the original pixels. Only the frontend knows
+        # whether a translated label fits, so do not erase anything on the server.
+        try:
+            regions = result["regions"]
+            table_labels = find_table_labels(image, regions)
+            if table_labels:
+                result["layout"] = "table"
+                result["regions"] = table_labels
+                overlay_image = image
+            elif regions and result.get("layout") != "complex":
+                overlay_image = clear_text_regions(image, regions)
+            else:
+                overlay_image = None
+
+            if overlay_image is not None:
+                buffer = io.BytesIO()
+                overlay_image.save(buffer, format="PNG")
+                result["image_png"] = base64.b64encode(buffer.getvalue()).decode("ascii")
+        except Exception:
+            # A drawing/layout failure is not an OCR failure.
+            logger.warning("Could not prepare screenshot overlay", exc_info=True)
         return result
     except HTTPException:
         raise

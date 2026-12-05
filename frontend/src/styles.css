@@ -1628,6 +1628,13 @@ p {
   padding: 14px 18px 16px;
 }
 
+.result-layout-note {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .screenshot-overlay {
   display: block;
   max-width: 100%;

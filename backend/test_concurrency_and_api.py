@@ -77,6 +77,21 @@ class _TrackingOCREngine:
             self._guard.release()
 
 
+class _DenseOCREngine:
+    """Return a grid of many short text boxes (table/slide-like layout)."""
+
+    def __call__(self, img):
+        items = []
+        for row in range(8):
+            for col in range(5):
+                x = 2 + col * 12
+                y = 2 + row * 8
+                box = [[x, y], [x + 10, y], [x + 10, y + 6], [x, y + 6]]
+                items.append([box, f"c{row}-{col}", 0.99])
+        return items, None
+
+
+
 class ConcurrencyLockTests(unittest.TestCase):
     def test_translator_serializes_concurrent_complete_calls(self):
         translator = Translator()
@@ -197,6 +212,37 @@ class APIServerUploadTests(unittest.TestCase):
         self.assertNotEqual(cleared.getpixel((2, 2)), image.getpixel((2, 2)))
         for bounds in ((6, 0, 64, 64), (0, 6, 6, 64)):
             self.assertEqual(cleared.crop(bounds).tobytes(), image.crop(bounds).tobytes())
+
+    def test_complex_layout_skips_inpainting(self):
+        from io import BytesIO
+        from unittest.mock import patch
+
+        from PIL import Image
+
+        image = Image.new("RGB", (64, 64), color=(255, 255, 255))
+        png = BytesIO()
+        image.save(png, format="PNG")
+        files = {"file": ("shot.png", png.getvalue(), "image/png")}
+        service = OCRService()
+        service._engine = _DenseOCREngine()
+        service._vi_checked = True
+        service._vi_engine = None
+        service._ko_checked = True
+        service._ko_engine = None
+        service._ja_checked = True
+        service._ja_engine = None
+
+        with patch.object(api_server, "ocr_engine", service):
+            response = self.client.post(
+                "/api/v1/ocr",
+                data={"overlay": "true"},
+                files=files,
+            )
+
+        payload = response.json()
+        self.assertEqual(payload["layout"], "complex")
+        self.assertEqual(payload["image_png"], "")
+        self.assertGreaterEqual(len(payload["regions"]), 40)
 
     def test_rejects_missing_or_non_image_content_type_cleanly(self):
         resp = self.client.post(
