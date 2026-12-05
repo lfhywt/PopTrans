@@ -53,3 +53,23 @@ test("keeps a cell if translation loses its technical symbol", async () => {
   assert.equal(overlay, null)
   assert.deepEqual(draws, [])
 })
+
+
+test("progressively paints a page with more than eight labels", async () => {
+  useCanvas()
+  const regions = Array.from({length: 22}, (_, i) => ({...box, text: "label " + (i + 1)}))
+  const counts = []
+  const overlay = await createTableOverlay("image", regions,
+    async (source) => ({result: "译文 " + source.split(" ")[1]}),
+    () => true, (_canvas, count) => counts.push(count))
+  assert.equal(overlay.count, 22)
+  assert.deepEqual(counts, regions.map((_, i) => i + 1))
+})
+
+test("does not paint when a numeric value drifts", async () => {
+  const draws = useCanvas()
+  const overlay = await createTableOverlay("image", [{...box, text: "Period 10 ms"}],
+    async () => ({result: "周期 100 ms"}), () => true)
+  assert.equal(overlay, null)
+  assert.deepEqual(draws, [])
+})

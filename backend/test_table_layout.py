@@ -77,7 +77,7 @@ class TableOverlayTests(TestCase):
         table_image().save(buf, "PNG")
         ocr = {"text": "full text", "layout": "complex", "regions": table_regions()}
         with patch.object(api_server.ocr_engine, "recognize_image", return_value=ocr), \
-             patch.object(api_server, "find_table_labels", side_effect=RuntimeError("bad grid")):
+             patch.object(api_server, "table_overlay_plan", side_effect=RuntimeError("bad grid")):
             response = TestClient(api_server.app).post(
                 "/api/v1/ocr", data={"overlay": "true"},
                 files={"file": ("table.png", buf.getvalue(), "image/png")},

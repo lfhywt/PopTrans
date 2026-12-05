@@ -10,10 +10,11 @@ from pydantic import BaseModel
 from fastapi.responses import StreamingResponse
 from PIL import Image, UnidentifiedImageError
 
+from backend.block_layout import find_block_layout
 from backend.ocr_service import OCRService, clear_text_regions
 from backend.runtime_paths import log_path, settings_path
 from backend.server_config import server_port
-from backend.table_layout import find_table_labels
+from backend.table_layout import table_overlay_plan
 from backend.translator import Translator, normalize_target_language
 
 
@@ -134,15 +135,26 @@ def recognize_ocr(file: UploadFile = File(...), overlay: bool = Form(False)):
         # whether a translated label fits, so do not erase anything on the server.
         try:
             regions = result["regions"]
-            table_labels = find_table_labels(image, regions)
-            if table_labels:
-                result["layout"] = "table"
-                result["regions"] = table_labels
-                overlay_image = image
-            elif regions and result.get("layout") != "complex":
-                overlay_image = clear_text_regions(image, regions)
+            table_labels, grid_bounds = table_overlay_plan(image, regions)
+            if grid_bounds is not None:
+                outside_labels, _ = find_block_layout(image, regions, excluded_bounds=grid_bounds)
+                labels = table_labels + outside_labels
+                if labels:
+                    result["layout"] = "table"
+                    result["regions"] = labels
+                overlay_image = image if labels else None
+            elif regions and result.get("layout") == "complex":
+                labels, block_text = find_block_layout(image, regions)
+                if labels:
+                    result["layout"] = "blocks"
+                    result["regions"] = labels
+                    if block_text:
+                        result["text"] = block_text
+                    overlay_image = image
+                else:
+                    overlay_image = None
             else:
-                overlay_image = None
+                overlay_image = clear_text_regions(image, regions) if regions else None
 
             if overlay_image is not None:
                 buffer = io.BytesIO()

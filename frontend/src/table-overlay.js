@@ -1,7 +1,4 @@
 // A table label is deliberately narrower than its cell: never paint a grid line.
-const MAX_LABELS_PER_SCREEN = 16
-const MAX_NEW_TRANSLATIONS = 8
-const MAX_TRANSLATION_MS = 12_000
 const MIN_FONT_PX = 10
 
 function getLabelBox(region, width, height) {
@@ -36,6 +33,15 @@ function sampleFlatBackground(context, box) {
 
 function fittedText(context, text, box) {
   const maxSize = Math.min(22, Math.floor(box.height - 2))
+  const singleLineMin = Math.max(MIN_FONT_PX, Math.floor(maxSize * 0.78))
+  // Prefer a slightly smaller single line for short labels, rather than
+  // leaving one Chinese character on a line by itself.
+  for (let size = maxSize; size >= singleLineMin; size -= 1) {
+    context.font = size + 'px "Segoe UI", "Microsoft YaHei UI", sans-serif'
+    if (size * 1.17 <= box.height && context.measureText(text).width <= box.width - 2) {
+      return { lines: [text], lineHeight: size * 1.17, font: context.font }
+    }
+  }
   for (let size = maxSize; size >= MIN_FONT_PX; size -= 1) {
     context.font = size + 'px "Segoe UI", "Microsoft YaHei UI", sans-serif'
     const lines = []
@@ -64,6 +70,18 @@ function fittedText(context, text, box) {
   return null
 }
 
+function preservesTechnicalText(source, translation) {
+  const pattern = /\[[A-Z][A-Z0-9_]+\]|[A-Z][A-Z0-9]{1,}[+±−]?|\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?|[Ⅰ-Ⅻ]|(?<![A-Za-z])(?:kHz|MHz|GHz|Hz|ms|ns|µs|μs|us|clk|mA|mV|mm|cm)(?![A-Za-z])/g
+  const expected = source.match(pattern) || []
+  const actual = translation.match(pattern) || []
+  // Compare tokens, not substrings: 10 must not match 100.
+  for (const token of expected) {
+    const index = actual.indexOf(token)
+    if (index < 0) return false
+    actual.splice(index, 1)
+  }
+  return true
+}
 function drawLabel(context, label, translated) {
   const { left, top, width, height, color } = label
   const fit = fittedText(context, translated, label)
@@ -85,30 +103,28 @@ function drawLabel(context, label, translated) {
   return true
 }
 
-export async function createTableOverlay(imagePNG, regions, translateLabel, isCurrent) {
+export async function createTableOverlay(imagePNG, regions, translateLabel, isCurrent, onPaint = () => {}) {
   const image = new Image()
   image.src = "data:image/png;base64," + imagePNG
   await image.decode()
   const canvas = document.createElement("canvas")
   canvas.className = "screenshot-overlay"
   canvas.setAttribute("role", "img")
-  canvas.setAttribute("aria-label", "表格截图局部译文")
+  canvas.setAttribute("aria-label", "截图分区译文")
   canvas.width = image.naturalWidth
   canvas.height = image.naturalHeight
   const context = canvas.getContext("2d", { willReadFrequently: true })
   context.drawImage(image, 0, 0)
 
   const cache = new Map()
-  const deadline = performance.now() + MAX_TRANSLATION_MS
   let count = 0
-  for (const region of regions.slice(0, MAX_LABELS_PER_SCREEN)) {
-    if (!isCurrent() || performance.now() >= deadline) break
+  for (const region of regions) {
+    if (!isCurrent()) return null
     const label = getLabelBox(region, canvas.width, canvas.height)
     if (!label) continue
     label.color = sampleFlatBackground(context, label)
     if (!label.color) continue
     if (!cache.has(label.source)) {
-      if (cache.size >= MAX_NEW_TRANSLATIONS) continue
       // One request at a time: the local model serializes inference anyway.
       try {
         cache.set(label.source, String((await translateLabel(label.source))?.result || "").trim())
@@ -118,11 +134,13 @@ export async function createTableOverlay(imagePNG, regions, translateLabel, isCu
     }
     if (!isCurrent()) return null
     const translated = cache.get(label.source)
-    // If the model changes a bracketed technical symbol, preserve the original cell.
-    const symbols = label.source.match(/\[[A-Z][A-Z0-9_]+\]/g) || []
-    if (translated && translated !== label.source && translated.length <= 160 &&
-        symbols.every((symbol) => translated.includes(symbol)) &&
-        drawLabel(context, label, translated)) count += 1
+    // Keep original values, units encoded in symbols and signal names verbatim.
+    if (translated && translated !== label.source &&
+        preservesTechnicalText(label.source, translated) &&
+        drawLabel(context, label, translated)) {
+      count += 1
+      onPaint(canvas, count)
+    }
   }
   return count ? { canvas, count } : null
 }

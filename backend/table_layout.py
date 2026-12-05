@@ -8,7 +8,7 @@ import numpy as np
 # Work on a bounded image so screenshots on 4K monitors stay cheap.
 _MAX_EDGE = 1800
 _MIN_CELLS = 4
-_NOT_A_LABEL = re.compile(r"(?:https?://|www\.|[@\d])", re.I)
+_NOT_A_LABEL = re.compile(r"(?:https?://|www\.|@)", re.I)
 _UNITS = {"hz", "khz", "mhz", "ghz", "s", "ms", "us", "μs", "µs", "ns",
           "v", "mv", "a", "ma", "ua", "μa", "clk", "px", "mm", "cm", "db"}
 
@@ -19,6 +19,13 @@ def _can_translate(text):
     if text.lower() in _UNITS or "_" in text or re.fullmatch(r"[a-z]{1,3}[A-Z]+[A-Za-z]*(?:\([A-Za-z]+\))?", text):
         return False
     # Treat short identifiers (fCLK, tHPW, VDD, etc.) as data, not labels.
+    # Keep pure measurements untouched. A descriptive label with numbers can
+    # be rendered only if those numbers and units survive the translation.
+    if any(character.isdigit() for character in text):
+        if re.fullmatch(r"[-+±~<>]?\s*\d[\d.,~ ±/+-]*(?:\s*[A-Za-zµμ%°]+)?", text):
+            return False
+        if not re.search(r"[A-Za-z]{3,}|[\u2e80-\u9fff]", text):
+            return False
     token = text.strip("[]()")
     if token.isascii() and token.isalnum() and len(token) <= 5:
         if not (token.islower() or token.istitle()):
@@ -134,21 +141,21 @@ def _text_boxes(regions, width, height):
     return boxes
 
 
-def find_table_labels(image, regions):
+def table_overlay_plan(image, regions):
     """Return non-overlapping label regions in reliably enclosed table cells.
 
     Geometry remains in the existing normalized OCR format; no transport changes.
     Each rectangle is restricted to the ink area plus a small, grid-safe margin.
     """
     width, height = image.size
-    if len(regions) < 4 or len(regions) > 600 or min(width, height) < 80:
-        return []
+    if len(regions) < 4 or min(width, height) < 80:
+        return [], None
     scale = min(1, _MAX_EDGE / max(width, height))
     size = (round(width * scale), round(height * scale))
     gray = np.asarray(image.convert("L").resize(size))
     cells = sorted(_main_grid(_closed_cells(gray)), key=lambda cell: (cell[1], cell[0]))
     if not cells:
-        return []
+        return [], None
     assigned, uncertain = _assign_text_to_cells(cells, _text_boxes(regions, *size))
     labels = []
     for index, (left, top, right, bottom) in enumerate(cells):
@@ -165,4 +172,14 @@ def find_table_labels(image, regions):
         x2 = min(right - 1, math.ceil(max(b[2] for b in hits)) + 2) / size[0]
         y2 = min(bottom - 1, math.ceil(max(b[3] for b in hits)) + 2) / size[1]
         labels.append({"text": text, "points": [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]})
-    return labels
+    bounds = (
+        min(cell[0] for cell in cells) / size[0],
+        min(cell[1] for cell in cells) / size[1],
+        max(cell[2] for cell in cells) / size[0],
+        max(cell[3] for cell in cells) / size[1],
+    )
+    return labels, bounds
+
+
+def find_table_labels(image, regions):
+    return table_overlay_plan(image, regions)[0]

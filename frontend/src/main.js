@@ -397,6 +397,10 @@ function showWindowAfterRender() {
   })
 }
 
+function usesBlockOverlay(layout) {
+  return layout === "table" || layout === "blocks"
+}
+
 function renderResult() {
   const request = state.result || {}
   const signature = JSON.stringify(request)
@@ -510,7 +514,7 @@ function renderResult() {
     `
   } else if (result.canvas) {
     content.replaceChildren(result.canvas)
-    if (result.layout === "table") {
+    if (usesBlockOverlay(result.layout)) {
       const details = document.createElement("details")
       const summary = document.createElement("summary")
       summary.textContent = "查看完整译文"
@@ -540,7 +544,7 @@ function renderResult() {
     `
   }
 
-  if (!hasError && result.layout_notice && (!result.canvas || result.layout === "table")) {
+  if (!hasError && result.layout_notice && (!result.canvas || usesBlockOverlay(result.layout))) {
     content.insertAdjacentHTML(
       "afterbegin",
       `<p class="result-layout-note">${escapeHtml(result.layout_notice)}</p>`,
@@ -605,7 +609,7 @@ async function translatePopupResult(request, language) {
     // overlapping unrelated boxes; show plain text and say why.
     const complexLayout = request.layout === "complex"
     let canvas
-    if (!complexLayout && request.layout !== "table" && result && request.image_png && request.regions?.length) {
+    if (!complexLayout && !usesBlockOverlay(request.layout) && result && request.image_png && request.regions?.length) {
       // The overlay only lays the translated paragraph over the screenshot;
       // a drawing failure must not hide the text translation.
       try {
@@ -623,7 +627,7 @@ async function translatePopupResult(request, language) {
       error: result ? "" : "OCR 翻译结果为空",
       layout_notice: complexLayout
         ? "检测到表格 / 多栏排版，已切换为文字显示，避免覆盖模式文字重叠"
-        : request.layout === "table" && result ? "正在尝试覆盖可确认的格子，完整译文已就绪" : "",
+        : usesBlockOverlay(request.layout) && result ? "正在按区块翻译，完整译文已就绪" : "",
       elapsed_ms: (Number(request.elapsed_ms) || 0) + (elapsedMs || Math.round(performance.now() - startedAt)),
     }
   } catch (error) {
@@ -634,9 +638,9 @@ async function translatePopupResult(request, language) {
 
   // Full text is already visible while optional in-place labels are prepared.
   const shown = popupTranslation
-  if (shown.layout !== "table" || !shown.result || !shown.image_png || !shown.regions?.length) return
+  if (!usesBlockOverlay(shown.layout) || !shown.result || !shown.image_png || !shown.regions?.length) return
   if (!target) {
-    popupTranslation = { ...shown, layout_notice: "请先选择目标语种，再尝试表格覆盖" }
+    popupTranslation = { ...shown, layout_notice: "请先选择目标语种，再尝试分区覆盖" }
     renderResult()
     return
   }
@@ -644,19 +648,28 @@ async function translatePopupResult(request, language) {
   try {
     const overlay = await createTableOverlay(
       shown.image_png, shown.regions, (source) => translateText(source, target), stillShown,
+      (canvas, count) => {
+        if (!stillShown()) return
+        if (count === 1) {
+          // Further labels paint on the same canvas without rebuilding the popup.
+          shown.canvas = canvas
+          shown.layout_notice = "正在按区块覆盖，未处理的区域保留原文"
+          renderResult()
+        }
+      },
     )
     if (!stillShown()) return
     popupTranslation = {
       ...shown, canvas: overlay?.canvas,
       layout_notice: overlay
-        ? "已覆盖 " + overlay.count + " 个可确认的单元格；其余格子保留原文"
-        : "没有能安全覆盖的单元格，已保留文字译文",
+        ? "已覆盖 " + overlay.count + " 个文字区块；其余区域保留原文"
+        : "没有能安全覆盖的文字区块，已保留完整译文",
     }
     renderResult()
   } catch (error) {
     console.warn("table overlay failed", error)
     if (!stillShown()) return
-    popupTranslation = { ...shown, layout_notice: "表格覆盖失败，已保留文字译文" }
+    popupTranslation = { ...shown, layout_notice: "分区覆盖未完成，已保留完整译文" }
     renderResult()
   }
 }
